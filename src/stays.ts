@@ -114,6 +114,8 @@ export async function dispatchStay(tx:Queryable,name:StayToolName,a:any,userId:s
     const existing=(await tx.query('select l.item_id,i.removed_at from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.selection_id=$1',[selected.id])).rows[0];
     if(existing?.removed_at)fail('REVISION_CONFLICT','This selection was already saved and its itinerary item was removed. Review the plan; saving again will not restore or duplicate it.');
     if(existing)return {itemId:existing.item_id,selectionId:selected.id,revision:decision.revision,itineraryRevision:trip.itinerary_revision,alreadySaved:true,supplierTransactionMade:false};
+    if(criteria.adults!==trip.payload.adults)
+      fail('VALIDATION_ERROR','This selection does not cover the current trip party. Create a lodging comparison for the current adult count before saving a stay.');
     const row=await observation(tx,decision.id,selected.observation_id),o=row.payload;
     // Research rationale and evidence remain owner-private in the link/selection, outside shared notes.
     const item=itineraryItemSchema.parse({type:'accommodation',title:o.propertyName,startDate:o.checkIn,startTime:null,endDate:o.checkOut,endTime:null,timeZone:null,endTimeZone:null,

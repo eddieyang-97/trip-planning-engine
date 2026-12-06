@@ -91,7 +91,7 @@ test('assistant imports flight research, opens the comparison on web, and reads 
     await expect(editor.getByRole('button',{name:'Remove item',exact:true})).toBeHidden();
     await expect(editor.locator('[name="url"]')).toHaveValue('');
     await editor.getByRole('button',{name:'Cancel',exact:true}).click();
-    const screenshot=screenshotFlightOffer();
+    const screenshot={...screenshotFlightOffer(),adults:1,priceBasis:'per_person',exactPartyQuoted:true};
     const manual=await call('save_candidate',{...key(),decisionId,expectedRevision:selected.revision,offer:screenshot});
     await page.goto(manual.webUrl);
     await page.getByLabel('Local development token').fill(token);
@@ -99,7 +99,7 @@ test('assistant imports flight research, opens the comparison on web, and reads 
     const report=research.getByRole('article').filter({hasText:'GVA → LHR'});
     await report.locator('summary').click();
     for(const expected of ['Screenshot · User-reported evidence',screenshot.external.report.reference,'¥42,000',
-      'Basis unknown','Adult count unknown','Separate tickets reported','Availability unknown','One cabin bag reported'])
+      'Per person','Source shows 1 adult. This comparison covers 4.','Separate tickets reported','Availability unknown','One cabin bag reported'])
       await expect(report).toContainText(expected);
     await expect(report.getByRole('link')).toHaveCount(0);
     expect(externalRequests).toEqual([]);expect(pageErrors).toEqual([]);
@@ -111,8 +111,8 @@ test('assistant imports flight research, opens the comparison on web, and reads 
     expect(read.webUrl).toBe(saved.webUrl);
     expect(read.observations).toHaveLength(5);
     expect(read.observations.find(o=>o.id===manual.observationId)).toMatchObject({
-      provenance:'user_reported',payload:{adults:null,sourceUrl:null,observedAt:screenshot.observedAt,
-        external:{report:screenshot.external.report,reportedPrice:{amountMinor:42000,currency:'JPY',basis:'unknown',exactPartyQuoted:false}}},
+      provenance:'user_reported',payload:{adults:1,sourceUrl:null,observedAt:screenshot.observedAt,
+        external:{report:screenshot.external.report,reportedPrice:{amountMinor:42000,currency:'JPY',basis:'per_person',exactPartyQuoted:true}}},
     });
     expect(pinned.id).toBe(selected.selectionId);
     expect(pinned.observation).toMatchObject({id:saved.observationId,provenance:saved.provenance,disposition:'saved',

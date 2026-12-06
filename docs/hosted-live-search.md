@@ -87,8 +87,9 @@ key. Set `offer.external.source` to the reported source and
 `offer.external.report` to `{kind: "screenshot", reference: "Flight summary shared by traveler"}`
 (or use `kind: "manual"`). Record `offer.observedAt` and the flight segments.
 Leave `adults` absent or null if the evidence does not show the adult count.
-Use `priceBasis: "unknown"` and `exactPartyQuoted: false` if the price basis and
-party coverage are unclear. Keep the amount and currency as observed, plus
+A known adult count that differs from the decision is still saved, and the
+comparison reports the party mismatch. Use `priceBasis: "unknown"` and
+`exactPartyQuoted: false` if the price basis and party coverage are unclear. Keep the amount and currency as observed, plus
 reported baggage, `report.separateTickets` if known, and unresolved fees or
 availability. A return to a different airport is allowed when the departure
 and return airports are both included in the decision's `origins`.

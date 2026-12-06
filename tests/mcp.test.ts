@@ -109,16 +109,34 @@ test('official MCP client: authentication, discovery, persisted Flaine flow and 
     assert.equal(assessment.checks.find((check:any)=>check.constraint==='party').verdict,'unknown');
     assert.equal(assessment.totalMinor,null);
     assert.deepEqual(assessment.observedPrice,{amountMinor:42000,currency:'JPY',basis:'unknown',exactPartyQuoted:false});
+    const knownOffer={...screenshot,adults:1,priceBasis:'per_person',exactPartyQuoted:true};
+    const known=await call('save_candidate',{...capture,expectedRevision:snapshot.revision,idempotencyKey:randomUUID(),offer:knownOffer});
+    const knownRead=(await call('get_decision',{decisionId:d.decisionId})).observations.find((row:any)=>row.id===known.observationId);
+    assert.equal(knownRead.payload.adults,1);
+    const knownAssessment=(await call('compare_candidates',{decisionId:d.decisionId,criteriaVersion:1,observationIds:[known.observationId]})).results[0];
+    assert.equal(knownAssessment.eligibility,'ineligible');
+    assert.equal(knownAssessment.checks.find((check:any)=>check.constraint==='party').verdict,'fail');
+    assert.equal(knownAssessment.totalMinor,null);
+    assert.deepEqual(knownAssessment.observedPrice,{amountMinor:42000,currency:'JPY',basis:'per_person',exactPartyQuoted:true});
+    const cannotSelect=await client.callTool({name:'select_candidate',arguments:{
+      decisionId:d.decisionId,expectedRevision:known.revision,observationId:known.observationId,
+      idempotencyKey:randomUUID(),rationale:'Fictional comparison',acknowledgeConditional:true,
+    }});
+    assert.equal((cannotSelect.structuredContent as any).code,'VALIDATION_ERROR');
     for(const sourceUrl of ['javascript:alert(1)','http://example.test/fare','https://user:password@example.test/fare','https://example.test/fare?token=fictional']){
-      const rejected=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:snapshot.revision,
+      const rejected=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:known.revision,
         idempotencyKey:randomUUID(),offer:{...screenshot,sourceUrl,external:{...screenshot.external,linkType:'research'}}}});
       assert.equal(rejected.isError,true,sourceUrl);
     }
-    const wrongRoute=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:snapshot.revision,
+    const wrongRoute=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:known.revision,
       idempotencyKey:randomUUID(),offer:{...screenshot,inbound:screenshot.inbound.map(s=>({...s,destination:'MAN'}))}}});
     assert.equal(wrongRoute.isError,true);
     assert.match(String((wrongRoute.structuredContent as any).message),/route/);
-    assert.equal((await db.query("select count(*)::int n from observations where provenance='user_reported'")).rows[0]!.n,1);
+    const futureObservation=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:known.revision,
+      idempotencyKey:randomUUID(),offer:{...knownOffer,observedAt:new Date(Date.now()+86400000).toISOString()}}});
+    assert.equal(futureObservation.isError,true);
+    assert.match(String((futureObservation.structuredContent as any).message),/observation_time/);
+    assert.equal((await db.query("select count(*)::int n from observations where provenance='user_reported'")).rows[0]!.n,2);
     const denied = await client.callTool({ name: 'get_trip', arguments: { tripId: randomUUID() } });
     assert.equal(denied.isError, true); assert.equal((denied.structuredContent as any).code, 'FORBIDDEN_OR_NOT_FOUND');
     const invalid = await client.callTool({ name: 'create_trip', arguments: { ...flaineTrip, idempotencyKey: randomUUID(), owner_id: randomUUID() } });

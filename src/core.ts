@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { canonical, criteriaSchema, DomainError, evaluate, externalFlightEvidence, externalFlightOfferSchema, identity, mutation, offerSchema, userReportedFlightOfferSchema,
-  tripInput, uuid, normalizeOfferTimes, type Actor, type Criteria, type FlightEvidence, type Permission, type Provenance } from './domain.js';
+  tripInput, uuid, normalizeOfferTimes, type Actor, type Criteria, type ExternalFlightEvidence, type FlightEvidence, type Permission, type Provenance } from './domain.js';
 import type { Database, Queryable } from './database.js';
 import type { FlightProvider } from './providers.js';
 import { dispatchPolicy, policySchemas, policyReferencesSchema, readPolicyReferences } from './policies.js';
@@ -124,9 +124,10 @@ export async function saveOffer(tx: Queryable, decisionId: string, offer: Flight
   return { candidateId, observationId, provenance };
 }
 
-function validateReportedFlight(offer:FlightEvidence,criteria:Criteria){
-  const conflicts=evaluate(offer,criteria).checks.filter(check=>check.verdict==='fail'
-    && ['route','dates','party','stops','departure_cutoff','observation_time'].includes(check.constraint));
+function validateReportedFlight(offer:ExternalFlightEvidence,criteria:Criteria){
+  const conflicts=evaluate(offer,criteria).checks.filter(({constraint,verdict})=>verdict==='fail'
+    && (['route','dates','stops','departure_cutoff','observation_time'].includes(constraint)
+      || (constraint==='party'&&!offer.external.report)));
   if(conflicts.length)fail('VALIDATION_ERROR',`Offer conflicts with this decision or observation timestamp (${conflicts.map(check=>check.constraint).join(', ')})`);
 }
 
@@ -344,10 +345,10 @@ export class Core {
         result = { runId: id, status: 'queued', provenance: 'synthetic' };
       }
     } else if (name === 'save_candidate') {
-      const offer='external' in a.offer?externalFlightEvidence(a.offer):a.offer;
-      if('external' in offer)validateReportedFlight(offer,active.payload);
-      result = await saveOffer(tx, decision.id, offer, 'user_reported', null, 'external' in offer?actor.userId:null);
-      if('external' in offer)result.webPath=webPath;
+      const report='external' in a.offer?externalFlightEvidence(a.offer):null;
+      if(report)validateReportedFlight(report,active.payload);
+      result = await saveOffer(tx, decision.id, report??a.offer, 'user_reported', null, report?actor.userId:null);
+      if(report)result.webPath=webPath;
     } else if (name === 'save_external_flight_offer') {
       const offer=externalFlightEvidence(a.offer);
       validateReportedFlight(offer,active.payload);

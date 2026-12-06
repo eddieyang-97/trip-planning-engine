@@ -55,7 +55,7 @@ function evidenceLink(value:string|null,label:string){
   if(!url)return null;
   const link=el('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';return link;
 }
-function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:unknown}>) {
+function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:unknown}>,decisionAdults:number) {
   const evidence=offer.external;
   const availability={unknown:'Availability unknown',reported_available:'Reported available · unverified',reported_unavailable:'Reported unavailable'};
   const scope={outbound:'Outbound price',inbound:'Return-leg price',round_trip:'Round-trip price',unknown:'Price scope unknown'};
@@ -67,6 +67,8 @@ function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:u
     details.append(el('p',separate==null?'Ticket arrangement unknown':separate?'Separate tickets reported':'Single ticket reported'));
   }
   const party=offer.adults===null?'Adult count unknown':evidence.report?`${offer.adults} adult(s) recorded`:`${offer.adults} adults requested`;
+  if(evidence.report&&offer.adults!==null&&offer.adults!==decisionAdults)
+    details.append(el('p',`Source shows ${offer.adults} ${offer.adults===1?'adult':'adults'}. This comparison covers ${decisionAdults}.`));
   details.append(el('p',`${offer.fare} · ${evidence.cabin==='unknown'?'Cabin unknown':evidence.cabin.replaceAll('_',' ')} · ${party}`),
     el('p',`${scope[evidence.priceScope]} · ${availability[evidence.availability]}. Full-party total unverified.`),
     el('p',`Outbound baggage: ${evidence.baggage.outbound.join(' · ')||'Unknown'}`));
@@ -79,7 +81,7 @@ function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:u
   if(link)details.append(link);
   return details;
 }
-function researchCard(observations:ItineraryObservation[],onDraft:(item:ItineraryItem)=>void) {
+function researchCard(observations:ItineraryObservation[],decisionAdults:number,onDraft:(item:ItineraryItem)=>void) {
   const sample=observations[0]!,card=el('article','','research-card');
   const selected=observations.find(o=>o.selected),booked=observations.find(o=>o.bookingReported);
   if(booked)card.append(el('span',`Booking reported · ${booked.offer.seller}`,'badge'));
@@ -106,7 +108,7 @@ function researchCard(observations:ItineraryObservation[],onDraft:(item:Itinerar
     const formatter=new Intl.NumberFormat('en-GB',{style:'currency',currency:price.currency});
     const amount=price.amountMinor===null?'Unknown':formatter.format(price.amountMinor/10**(formatter.resolvedOptions().maximumFractionDigits??2));
     const basis=el('td',`${price.basis==='unknown'?'Basis unknown':price.basis==='party'?'Party fare':'Per person'} · ${price.exactPartyQuoted?'Exact-party basis reported; availability unverified':'Exact-party quote unverified'}`);
-    if('external' in offer)basis.append(externalDetails(offer));
+    if('external' in offer)basis.append(externalDetails(offer,decisionAdults));
     else {
       basis.append(el('p',`${offer.adults} adult(s) recorded`),el('p',provenanceLabels[observation.provenance],'muted'));
       const source=evidenceLink(offer.sourceUrl,'Open research source ↗');if(source)basis.append(source);
@@ -153,7 +155,7 @@ function decisionView(decision:ItineraryResearchDecision,onDraft:(item:Itinerary
     const key=JSON.stringify([observation.candidateId,observation.offer.outbound,observation.offer.inbound,observation.provenance]);
     const group=groups.get(key)??[];group.push(observation);groups.set(key,group);
   }
-  for(const observations of groups.values())section.append(researchCard(observations,onDraft));
+  for(const observations of groups.values())section.append(researchCard(observations,decision.criteria.adults,onDraft));
   if(!groups.size)section.append(el('p','No saved flight observations yet. You can still add your own plans below.','muted'));
   if(decision.observationCount>20)section.append(el('p','Showing up to 20 recent seller/fare observations, plus pinned selections and booking reports. Older evidence remains available through your assistant.','muted'));
   if(decision.pinnedEvidenceTruncated)section.append(el('p','Showing up to 20 pinned selections and booking reports. Use your assistant to inspect the remaining records.','muted'));

@@ -65,7 +65,16 @@ test('conditional stay selection needs no note or acknowledgement, retains uncer
   await expect(selected.locator('>.question')).toContainText('Availability');
   expect((await app.tool('get_stay_decision',{decisionId:app.decisionId})).selection).toEqual(frozen);
   await selected.getByRole('button',{name:'Review tentative stay',exact:true}).click();await expect(page.locator('#stay-commit-dialog')).toContainText('Selection rationale: None provided');
-  await page.locator('#stay-commit-dialog').getByRole('button',{name:'Cancel',exact:true}).click();
+  const previousTrip=(await app.tool('get_itinerary',{tripId:app.tripId})).trip;
+  await app.tool('update_trip',{tripId:app.tripId,expectedRevision:previousTrip.lifecycle_revision,adults:9,idempotencyKey:randomUUID()});
+  const commit=page.locator('#stay-commit-dialog');
+  await commit.getByRole('button',{name:'Save tentative stay to itinerary',exact:true}).click();
+  await expect(commit.getByRole('alert')).toContainText('current trip party');
+  await commit.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByRole('button',{name:'Refresh lodging',exact:true}).click();
+  await expect(page.locator('#stay-research')).toContainText('the trip has 9');
+  await expect(selected).toContainText('Fictional Alpine Chalet');
+  await expect(selected.getByRole('button',{name:'Review tentative stay',exact:true})).toHaveCount(0);
   expect((await app.db.query("select count(*)::int n from mutation_requests where operation='select_stay_candidate'")).rows[0].n).toBe(2);
   expect((await app.db.query('select count(*)::int n from selections')).rows[0].n).toBe(2);
   for(const table of ['itinerary_items','itinerary_events','stay_itinerary_links','booking_records','search_runs'])expect((await app.db.query(`select count(*)::int n from ${table}`)).rows[0].n).toBe(0);
