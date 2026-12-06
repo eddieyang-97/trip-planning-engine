@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { canonical, criteriaSchema, DomainError, evaluate, externalFlightEvidence, externalFlightOfferSchema, identity, mutation, offerSchema,
-  tripInput, uuid, normalizeOfferTimes, type Actor, type Criteria, type FlightEvidence, type Permission, type Provenance } from './domain.js';
+import { canonical, criteriaSchema, DomainError, evaluate, externalFlightEvidence, externalFlightOfferSchema, identity, mutation, offerSchema, userReportedFlightOfferSchema,
+  tripInput, uuid, normalizeOfferTimes, type Actor, type Criteria, type ExternalFlightEvidence, type FlightEvidence, type Permission, type Provenance } from './domain.js';
 import type { Database, Queryable } from './database.js';
 import type { FlightProvider } from './providers.js';
 import { dispatchPolicy, policySchemas, policyReferencesSchema, readPolicyReferences } from './policies.js';
@@ -14,7 +14,7 @@ import {dispatchLifecycle,lifecycleSchemas,lockDecisionTrip} from './trip-lifecy
 import {activeMember} from './itinerary-sharing.js';
 import {dispatchExpense,expenseSchemas} from './trip-expenses.js';
 
-import {decisionLifecycleSchemas,changeDecisionArchive} from './decision-lifecycle.js';
+import {decisionLifecycleSchemas,changeDecisionArchive,decisionPartySize} from './decision-lifecycle.js';
 import {diningSchemas,diningReads} from './dining-domain.js';
 import {dispatchDining,ownedDining,readDiningDecision,readDiningSummary} from './dining.js';
 import {staySchemas,stayReads} from './stay-domain.js';
@@ -40,7 +40,7 @@ export const schemas = {
   update_decision_criteria: z.strictObject({ ...edit, criteria: criteriaSchema }),
   start_search: z.strictObject({ ...edit, criteriaVersion: z.number().int().positive(), provider: z.enum(['fixture', 'live']) }),
   get_search_run: z.strictObject({ runId: uuid }),
-  save_candidate: z.strictObject({ ...edit, offer: offerSchema }),
+  save_candidate: z.strictObject({ ...edit, offer: userReportedFlightOfferSchema }),
   save_external_flight_offer: z.strictObject({ ...edit, offer: externalFlightOfferSchema }),
   compare_candidates: z.strictObject({ decisionId: uuid, observationIds: z.array(uuid).min(1).max(20), criteriaVersion: z.number().int().positive(), policyReferences: policyReferencesSchema }),
   compare_search_runs: z.strictObject({ previousRunId: uuid, currentRunId: uuid }),
@@ -66,7 +66,7 @@ async function ownedTrip(tx: Queryable, actor: Actor, tripId: string) {
   return result.rows[0] ?? fail('FORBIDDEN_OR_NOT_FOUND', 'Access denied or resource not found');
 }
 async function ownedDecision(tx: Queryable, actor: Actor, id: string, lock = false) {
-  const result = await tx.query(`select d.* from decisions d join trips t on t.id=d.trip_id
+  const result = await tx.query(`select d.*,(t.payload->>'adults')::int as trip_adults from decisions d join trips t on t.id=d.trip_id
     where d.id=$1 and t.owner_id=$2 ${lock ? 'for update of d' : ''}`, [id, actor.userId]);
   return result.rows[0] ?? fail('FORBIDDEN_OR_NOT_FOUND', 'Access denied or resource not found');
 }
@@ -122,6 +122,13 @@ export async function saveOffer(tx: Queryable, decisionId: string, offer: Flight
   await tx.query('insert into observations(id,decision_id,candidate_id,run_id,provenance,payload,created_by) values($1,$2,$3,$4,$5,$6,$7)',
     [observationId, decisionId, candidateId, runId, provenance, payload, createdBy]);
   return { candidateId, observationId, provenance };
+}
+
+function validateReportedFlight(offer:ExternalFlightEvidence,criteria:Criteria){
+  const conflicts=evaluate(offer,criteria).checks.filter(({constraint,verdict})=>verdict==='fail'
+    && (['route','dates','stops','departure_cutoff','observation_time'].includes(constraint)
+      || (constraint==='party'&&!offer.external.report)));
+  if(conflicts.length)fail('VALIDATION_ERROR',`Offer conflicts with this decision or observation timestamp (${conflicts.map(check=>check.constraint).join(', ')})`);
 }
 
 export class Core {
@@ -239,18 +246,19 @@ export class Core {
       return { tripId: id, ...payload };
     }
     if(name==='list_decisions'){
-      await ownedTrip(tx,actor,a.tripId);
-      const rows=(await tx.query(`select d.*,(exists(select 1 from booking_records b join selections s on s.id=b.selection_id where s.decision_id=d.id) or exists(select 1 from dining_itinerary_links dl join itinerary_items di on di.id=dl.item_id where dl.decision_id=d.id and di.payload->>'status'='user_reported_booked') or exists(select 1 from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked')) as booking_linked from decisions d where trip_id=$1
+      const trip=await ownedTrip(tx,actor,a.tripId);
+      const rows=(await tx.query(`select d.*,(select (c.payload->>'adults')::int from criteria_versions c where c.decision_id=d.id order by version desc limit 1) as criteria_adults,(exists(select 1 from booking_records b join selections s on s.id=b.selection_id where s.decision_id=d.id) or exists(select 1 from dining_itinerary_links dl join itinerary_items di on di.id=dl.item_id where dl.decision_id=d.id and di.payload->>'status'='user_reported_booked') or exists(select 1 from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked')) as booking_linked from decisions d where trip_id=$1
         and ($2='all' or ($2='archived' and archived_at is not null) or ($2='active' and archived_at is null)) order by title,id limit $3 offset $4`,[a.tripId,a.status,a.limit+1,a.offset])).rows;
-      return {decisions:rows.slice(0,a.limit),pagination:{limit:a.limit,offset:a.offset,hasMore:rows.length>a.limit}};
+      return {decisions:rows.slice(0,a.limit).map(({criteria_adults,...d})=>({...d,partySize:decisionPartySize(trip.payload.adults,criteria_adults,d.kind)})),pagination:{limit:a.limit,offset:a.offset,hasMore:rows.length>a.limit}};
     }
     if (name === 'get_trip') {
       const trip = await ownedTrip(tx, actor, a.tripId);
       const decisions = (await tx.query('select * from decisions where trip_id=$1 and archived_at is null order by id', [a.tripId])).rows;
       for (const d of decisions) {
-        if(d.kind==='dining'){d.dining=await readDiningSummary(tx,d.id,actor.userId);continue;}
-        if(d.kind==='stay'){d.stay=await readStaySummary(tx,d.id,actor.userId);continue;}
+        if(d.kind==='dining'){d.dining=await readDiningSummary(tx,d.id,actor.userId);d.partySize=d.dining.partySize;continue;}
+        if(d.kind==='stay'){d.stay=await readStaySummary(tx,d.id,actor.userId);d.partySize=d.stay.partySize;continue;}
         d.criteria = await criteria(tx, d.id);
+        d.partySize = decisionPartySize(trip.payload.adults,d.criteria.payload.adults,d.kind);
         d.selections = await currentSelections(tx, actor, d.id, d.criteria.version);
         d.bookings = (await tx.query('select b.* from booking_records b join selections s on b.selection_id=s.id where s.decision_id=$1', [d.id])).rows;
       }
@@ -287,12 +295,12 @@ export class Core {
         notSeen: [...previous].filter(([key]) => !seen.has(key)).map(([, o]) => o.candidate_id),
         warning: 'Not seen is not sold out. Synthetic runs do not establish market price changes.' };
     }
-    const decision = await ownedDecision(tx, actor, a.decisionId, !isRead(name));
+    const {trip_adults,...decision} = await ownedDecision(tx, actor, a.decisionId, !isRead(name));
     if(name==='get_decision'&&decision.kind==='dining')return readDiningDecision(tx,decision.id,actor.userId);
     if(name==='get_decision'&&decision.kind==='stay')return readStayDecision(tx,decision.id,actor.userId);
     const active = await criteria(tx, decision.id);
     const webPath=`/itinerary?trip=${decision.trip_id}&flight=${decision.id}&view=details`;
-    if (name === 'get_decision') return { decision, webPath, archived:!!decision.archived_at, criteria: active,
+    if (name === 'get_decision') return { decision, webPath, archived:!!decision.archived_at, criteria: active, partySize:decisionPartySize(trip_adults,active.payload.adults,decision.kind),
       lifecycleHistory:(await tx.query('select * from decision_lifecycle_events where decision_id=$1 order by revision desc limit 20',[decision.id])).rows,
       selections: await currentSelections(tx, actor, decision.id, active.version),
       observations: (await tx.query(`select o.*,c.disposition from observations o join candidates c on c.id=o.candidate_id
@@ -315,7 +323,7 @@ export class Core {
       }
       const order = { eligible: 0, conditional: 1, ineligible: 2 };
       results.sort((a, b) => order[a.eligibility] - order[b.eligibility] || b.score.lower - a.score.lower || a.observationId.localeCompare(b.observationId));
-      return { decisionArchived:!!decision.archived_at, criteriaVersion: version.version, results, policyNotes,
+      return { decisionArchived:!!decision.archived_at, criteriaVersion: version.version, partySize:decisionPartySize(trip_adults,version.payload.adults,decision.kind), results, policyNotes,
         ordering: 'Eligibility first, then conservative score bound descending. Overlapping score intervals do not establish a winner.',
         assumptions: version.payload.assumptions,
         warning: 'Flight/equipment comparison only; transfer feasibility is unresolved. Synthetic examples are not bookable.' };
@@ -337,12 +345,13 @@ export class Core {
         result = { runId: id, status: 'queued', provenance: 'synthetic' };
       }
     } else if (name === 'save_candidate') {
-      result = await saveOffer(tx, decision.id, a.offer, 'user_reported', null);
+      const report='external' in a.offer?externalFlightEvidence(a.offer):null;
+      if(report)validateReportedFlight(report,active.payload);
+      result = await saveOffer(tx, decision.id, report??a.offer, 'user_reported', null, report?actor.userId:null);
+      if(report)result.webPath=webPath;
     } else if (name === 'save_external_flight_offer') {
       const offer=externalFlightEvidence(a.offer);
-      const conflicts=evaluate(offer,active.payload).checks.filter(check=>check.verdict==='fail'
-        && ['route','dates','party','stops','departure_cutoff','observation_time'].includes(check.constraint));
-      if(conflicts.length)fail('VALIDATION_ERROR',`Offer conflicts with this decision or observation timestamp (${conflicts.map(check=>check.constraint).join(', ')})`);
+      validateReportedFlight(offer,active.payload);
       const saved=await saveOffer(tx,decision.id,offer,'assistant_sourced_unverified',null,actor.userId);
       result={...saved,webPath};
       if(saved.reusedObservation)return {...result,revision:decision.revision};

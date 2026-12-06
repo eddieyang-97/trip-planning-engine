@@ -18,3 +18,13 @@ export function externalFlightOffer():ExternalFlightOffer {
       unresolvedFees:['Checked bag fee unknown'],coverageLimitations:['Only one seller checked']},
   };
 }
+
+export function screenshotFlightOffer(){
+  const {sourceUrl:_sourceUrl,adults:_adults,...offer}=externalFlightOffer();
+  return {...offer,inbound:offer.inbound.map(segment=>({...segment,destination:'LHR'})),
+    priceBasis:'unknown' as const,exactPartyQuoted:false,
+    external:{...offer.external,source:'Fictional flight screenshot',linkType:null,
+      priceScope:'round_trip' as const,availability:'unknown' as const,
+      report:{kind:'screenshot' as const,reference:'Return fare screenshot shared by traveler',separateTickets:true}},
+  };
+}

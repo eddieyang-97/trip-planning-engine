@@ -6,9 +6,10 @@ const date = z.iso.date();
 const amount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const airport = z.string().regex(/^[A-Z]{3}$/);
 export const mutation = { idempotencyKey: z.string().min(8).max(128) };
+export const tripAdultsSchema = z.number().int().min(1).max(10);
 export const tripInput = z.strictObject({
   ...mutation, name: z.string().min(1).max(120), destination: z.string().min(1).max(120),
-  startDate: date, endDate: date, adults: z.number().int().min(1).max(10),
+  startDate: date, endDate: date, adults: tripAdultsSchema,
 }).refine(x => x.endDate >= x.startDate, 'End date precedes start date');
 export const criteriaSchema = z.strictObject({
   origins: z.array(airport).min(1).max(6).refine(x => new Set(x).size === x.length, 'Duplicate airport'),
@@ -51,7 +52,7 @@ const offerFields = z.strictObject({
   // Additional price for the declared quantity across BOTH directions; zero only if evidenced.
   snowboardTotalMinor: amount.nullable(),
   seller: z.string().min(1).max(120), fare: z.string().min(1).max(120),
-  sourceUrl: z.url().refine(s => new URL(s).protocol === 'https:', 'HTTPS source required'),
+  sourceUrl: z.url().refine(s => URL.parse(s)?.protocol === 'https:', 'HTTPS source required'),
   observedAt: z.iso.datetime({ offset: true }), expiresAt: z.iso.datetime({ offset: true }).nullable(),
   notes: z.array(z.string().max(400)).max(10),
   // Optional additive evidence. Old snapshots remain valid and are never backfilled.
@@ -77,33 +78,56 @@ const sourceLink = z.url().max(2000).refine(value => {
   const url = URL.parse(value);
   return url?.protocol==='https:' && !url.username && !url.password && !url.search && !url.hash;
 }, 'Use a public HTTPS link without credentials, query parameters or a fragment');
-export const externalFlightOfferSchema = offerFields.extend({
+const externalFlightDetails = z.strictObject({
+  source: z.string().trim().min(1).max(120).describe('External source that reported this offer; may differ from the seller'),
+  linkType: z.enum(['research','seller_handoff']).nullable().default(null),
+  cabin: z.enum(['economy','premium_economy','business','first','mixed','unknown']).default('unknown'),
+  priceScope: z.enum(['outbound','inbound','round_trip','unknown']).default('unknown').describe('Which leg or legs the observed price covers'),
+  availability: z.enum(['reported_available','reported_unavailable','unknown']).default('unknown'),
+  baggage: z.strictObject({outbound:evidenceLines,inbound:evidenceLines}).default({outbound:[],inbound:[]}),
+  restrictions: evidenceLines,
+  unresolvedFees: evidenceLines,
+  coverageLimitations: evidenceLines,
+});
+const externalFlightFields = offerFields.omit({discovery:true}).extend({
   sourceUrl: sourceLink.nullable().default(null),
-  external: z.strictObject({
-    source: z.string().trim().min(1).max(120).describe('External source that reported this offer; may differ from the seller'),
-    linkType: z.enum(['research','seller_handoff']).nullable().default(null),
-    cabin: z.enum(['economy','premium_economy','business','first','mixed','unknown']).default('unknown'),
-    priceScope: z.enum(['outbound','inbound','round_trip','unknown']).default('unknown').describe('Which leg or legs the observed price covers'),
-    availability: z.enum(['reported_available','reported_unavailable','unknown']).default('unknown'),
-    baggage: z.strictObject({outbound:evidenceLines,inbound:evidenceLines}).default({outbound:[],inbound:[]}),
-    restrictions: evidenceLines,
-    unresolvedFees: evidenceLines,
-    coverageLimitations: evidenceLines,
-  }),
-}).omit({discovery:true}).superRefine(journeyChecks)
-  .refine(x => (x.sourceUrl===null)===(x.external.linkType===null), 'Supply both the public link and its type, or omit both')
-  .refine(x => x.inbound.length || (!['inbound','round_trip'].includes(x.external.priceScope) && !x.external.baggage.inbound.length), 'Return evidence requires a return leg');
+  external: externalFlightDetails,
+});
+function externalJourneyChecks(x:Pick<z.infer<typeof externalFlightFields>,'sourceUrl'|'external'|'inbound'|'outbound'|'expiresAt'|'observedAt'>,ctx:z.RefinementCtx){
+  journeyChecks(x,ctx);
+  if((x.sourceUrl===null)!==(x.external.linkType===null))
+    ctx.addIssue({code:'custom',path:['sourceUrl'],message:'Supply both the public link and its type, or omit both'});
+  if(!x.inbound.length&&(['inbound','round_trip'].includes(x.external.priceScope)||x.external.baggage.inbound.length))
+    ctx.addIssue({code:'custom',path:['external'],message:'Return evidence requires a return leg'});
+}
+export const externalFlightOfferSchema = externalFlightFields.superRefine(externalJourneyChecks);
+const manualFlightReport = z.strictObject({
+  kind:z.enum(['manual','screenshot']),
+  reference:z.string().trim().min(1).max(400).describe('Short description of the evidence without private booking or traveler details'),
+  separateTickets:z.boolean().nullable().optional().describe('Whether the source indicated separate tickets, if known'),
+});
+const manualFlightOfferSchema = externalFlightFields.extend({
+  adults:offerFields.shape.adults.nullable().default(null).describe('Adult count shown by the source, if known'),
+  external:externalFlightDetails.extend({report:manualFlightReport}),
+}).superRefine(externalJourneyChecks)
+  .refine(x=>!x.exactPartyQuoted||x.adults!==null,{path:['adults'],message:'An exact-party quote requires a known adult count'});
+export const userReportedFlightOfferSchema = z.union([
+  manualFlightOfferSchema,
+  offerSchema.refine(x=>{const url=URL.parse(x.sourceUrl);return !!url&&!url.username&&!url.password;},
+    {path:['sourceUrl'],message:'Source URLs must not contain credentials'}),
+]);
 export type ExternalFlightOffer = z.infer<typeof externalFlightOfferSchema>;
 type ObservedFlightPrice = {
   amountMinor: Offer['priceMinor']; currency: Offer['currency']; basis: Offer['priceBasis']; exactPartyQuoted: boolean;
 };
-export type ExternalFlightEvidence = Omit<ExternalFlightOffer,'priceMinor'|'priceBasis'|'exactPartyQuoted'|'external'> & {
+export type ExternalFlightEvidence = Omit<ExternalFlightOffer,'adults'|'priceMinor'|'priceBasis'|'exactPartyQuoted'|'external'> & {
+  adults:number|null;
   priceMinor: null; priceBasis: 'unknown'; exactPartyQuoted: false;
-  external: ExternalFlightOffer['external'] & {reportedPrice: ObservedFlightPrice};
+  external: ExternalFlightOffer['external'] & {reportedPrice: ObservedFlightPrice;report?:z.infer<typeof manualFlightReport>};
 };
 export type FlightEvidence = Offer | ExternalFlightEvidence;
 
-export function externalFlightEvidence(offer:ExternalFlightOffer):ExternalFlightEvidence {
+export function externalFlightEvidence(offer:ExternalFlightOffer|z.infer<typeof manualFlightOfferSchema>):ExternalFlightEvidence {
   const {priceMinor,priceBasis,exactPartyQuoted,external,...details}=offer;
   // Pre-017 readers only see the outer pricing fields. Those fields must stay unknown
   // even when the source reports a party price in the decision's currency.
@@ -155,14 +179,14 @@ export function evaluate(offer: FlightEvidence, criteria: Criteria, now = new Da
   add('airport_time_zones',[...offer.outbound,...offer.inbound].every(s=>airportTimeZone(s.origin)&&airportTimeZone(s.destination))?true:null,'Reviewed airport time zones; unsupported mappings remain unknown');
   add('dates',(outLocal&&outLocal.date!==criteria.outbound)||(!back&&criteria.inbound!==null)||(back&&criteria.inbound===null)||(backLocal&&backLocal.date!==criteria.inbound)?false:
     outLocal&&(criteria.inbound===null||backLocal)?true:null,'Departure dates derived from the instant in each airport’s IANA zone');
-  add('party', offer.adults === criteria.adults && offer.exactPartyQuoted ? true : offer.adults !== criteria.adults ? false : null, 'Quote must cover the full adult party');
+  add('party', offer.adults===null?null:offer.adults!==criteria.adults?false:offer.exactPartyQuoted?true:null, 'Quote must cover the full adult party');
   add('stops', Math.max(offer.outbound.length, offer.inbound.length) - 1 <= criteria.maxStops, 'Connections per direction');
   if (criteria.earliestOutboundLocal) add('departure_cutoff', outLocal?outLocal.time>=criteria.earliestOutboundLocal:null, 'Local time derived in the departure airport’s IANA zone');
   if (criteria.snowboardRequired) add('snowboard', offer.snowboardAllowed === 'no' ? false
     : external || offer.snowboardAllowed === 'unknown' || criteria.snowboardQuantity === null || offer.snowboardQuantity === null ? null
       : offer.snowboardQuantity >= criteria.snowboardQuantity, 'Carriage for required equipment quantity, both directions');
   if(external){
-    add('availability',external.availability==='reported_unavailable'?false:null,'Assistant-sourced availability is unverified');
+    add('availability',external.availability==='reported_unavailable'?false:null,external.report?'User-reported availability is unverified':'Assistant-sourced availability is unverified');
     add('source_verification',null,'External fare, baggage and coverage have not been verified by Trip Planner');
   }
   const trustedBasis=!external&&offer.exactPartyQuoted&&offer.adults===criteria.adults&&offer.currency===criteria.currency;

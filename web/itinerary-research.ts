@@ -1,4 +1,5 @@
 import {airportLocal} from '../src/airport-time.js';
+import type {DecisionPartySize} from '../src/decision-lifecycle.js';
 import type {ItineraryItem} from '../src/itinerary.js';
 import type {ItineraryObservation,ItineraryResearch,ItineraryResearchDecision} from '../src/itinerary-research.js';
 
@@ -54,23 +55,33 @@ function evidenceLink(value:string|null,label:string){
   if(!url)return null;
   const link=el('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';return link;
 }
-function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:unknown}>) {
+function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:unknown}>,decisionAdults:number) {
   const evidence=offer.external;
   const availability={unknown:'Availability unknown',reported_available:'Reported available · unverified',reported_unavailable:'Reported unavailable'};
   const scope={outbound:'Outbound price',inbound:'Return-leg price',round_trip:'Round-trip price',unknown:'Price scope unknown'};
   const details=el('div');
-  details.append(el('p',`${offer.fare} · ${evidence.cabin==='unknown'?'Cabin unknown':evidence.cabin.replaceAll('_',' ')} · ${offer.adults} adults requested`),
+  if(evidence.report){
+    details.append(el('p',`${evidence.report.kind==='screenshot'?'Screenshot':'Manual report'} · User-reported evidence`),
+      el('p',`Evidence reference: ${evidence.report.reference}`));
+    const separate=evidence.report.separateTickets;
+    details.append(el('p',separate==null?'Ticket arrangement unknown':separate?'Separate tickets reported':'Single ticket reported'));
+  }
+  const party=offer.adults===null?'Adult count unknown':evidence.report?`${offer.adults} adult(s) recorded`:`${offer.adults} adults requested`;
+  if(evidence.report&&offer.adults!==null&&offer.adults!==decisionAdults)
+    details.append(el('p',`Source shows ${offer.adults} ${offer.adults===1?'adult':'adults'}. This comparison covers ${decisionAdults}.`));
+  details.append(el('p',`${offer.fare} · ${evidence.cabin==='unknown'?'Cabin unknown':evidence.cabin.replaceAll('_',' ')} · ${party}`),
     el('p',`${scope[evidence.priceScope]} · ${availability[evidence.availability]}. Full-party total unverified.`),
     el('p',`Outbound baggage: ${evidence.baggage.outbound.join(' · ')||'Unknown'}`));
   if(offer.inbound.length)details.append(el('p',`Return baggage: ${evidence.baggage.inbound.join(' · ')||'Unknown'}`));
   if(evidence.restrictions.length)details.append(el('p',`Restrictions: ${evidence.restrictions.join(' · ')}`));
   details.append(el('p',`Fees to verify: ${evidence.unresolvedFees.join(' · ')||'Unknown'}`),
     el('p',`Coverage: ${evidence.coverageLimitations.join(' · ')||'Unknown'}`));
+  if(evidence.report&&offer.notes.length)details.append(el('p',`Notes: ${offer.notes.join(' · ')}`));
   const link=evidenceLink(offer.sourceUrl,evidence.linkType==='seller_handoff'?'Open reported seller handoff ↗':'Open research source ↗');
   if(link)details.append(link);
   return details;
 }
-function researchCard(observations:ItineraryObservation[],onDraft:(item:ItineraryItem)=>void) {
+function researchCard(observations:ItineraryObservation[],decisionAdults:number,onDraft:(item:ItineraryItem)=>void) {
   const sample=observations[0]!,card=el('article','','research-card');
   const selected=observations.find(o=>o.selected),booked=observations.find(o=>o.bookingReported);
   if(booked)card.append(el('span',`Booking reported · ${booked.offer.seller}`,'badge'));
@@ -97,12 +108,15 @@ function researchCard(observations:ItineraryObservation[],onDraft:(item:Itinerar
     const formatter=new Intl.NumberFormat('en-GB',{style:'currency',currency:price.currency});
     const amount=price.amountMinor===null?'Unknown':formatter.format(price.amountMinor/10**(formatter.resolvedOptions().maximumFractionDigits??2));
     const basis=el('td',`${price.basis==='unknown'?'Basis unknown':price.basis==='party'?'Party fare':'Per person'} · ${price.exactPartyQuoted?'Exact-party basis reported; availability unverified':'Exact-party quote unverified'}`);
-    if('external' in offer)basis.append(externalDetails(offer));
+    if('external' in offer)basis.append(externalDetails(offer,decisionAdults));
     else {
-      basis.append(el('p',provenanceLabels[observation.provenance],'muted'));
+      basis.append(el('p',`${offer.adults} adult(s) recorded`),el('p',provenanceLabels[observation.provenance],'muted'));
       const source=evidenceLink(offer.sourceUrl,'Open research source ↗');if(source)basis.append(source);
     }
-    row.append(el('td',external?`${offer.seller} · via ${external.source}`:offer.seller),el('td',amount),basis,el('td',`${stamp(offer.observedAt)} UK`));body.append(row);
+    const observed=el('time',`${stamp(offer.observedAt)} UK`);
+    observed.dateTime=observed.title=offer.observedAt;
+    const observedCell=el('td');observedCell.append(observed);
+    row.append(el('td',external?`${offer.seller} · via ${external.source}`:offer.seller),el('td',amount),basis,observedCell);body.append(row);
   }
   table.append(body);detail.append(table);card.append(detail);
   const actions=el('div','','research-actions');
@@ -118,6 +132,9 @@ function decisionView(decision:ItineraryResearchDecision,onDraft:(item:Itinerary
   const details=el('details','','research-search-details');
   details.append(el('summary','Search details'));
   header.append(el('h3',decision.title),details);section.append(header);
+  details.append(el('p',`Comparison criteria cover ${decision.criteria.adults} adult(s).`,'muted'));
+  const party=decision.partySize;
+  if(party&&!party.matchesTrip)section.append(el('p',`This comparison uses a party of ${party.decisionAdults}. The trip has ${party.tripAdults} ${party.tripAdults===1?'adult':'adults'}. ${party.correctionTool?'Ask your assistant to update the flight criteria.':'Flight comparisons support up to 9 adults.'}`,'research-notice'));
   const coverage=decision.latestRun?.coverage;
   if(decision.latestRun){
     details.append(el('p',`Latest search: ${decision.latestRun.status} · ${stamp(decision.latestRun.createdAt)} UK · criteria version ${decision.latestRun.criteriaVersion}`,'muted'));
@@ -138,7 +155,7 @@ function decisionView(decision:ItineraryResearchDecision,onDraft:(item:Itinerary
     const key=JSON.stringify([observation.candidateId,observation.offer.outbound,observation.offer.inbound,observation.provenance]);
     const group=groups.get(key)??[];group.push(observation);groups.set(key,group);
   }
-  for(const observations of groups.values())section.append(researchCard(observations,onDraft));
+  for(const observations of groups.values())section.append(researchCard(observations,decision.criteria.adults,onDraft));
   if(!groups.size)section.append(el('p','No saved flight observations yet. You can still add your own plans below.','muted'));
   if(decision.observationCount>20)section.append(el('p','Showing up to 20 recent seller/fare observations, plus pinned selections and booking reports. Older evidence remains available through your assistant.','muted'));
   if(decision.pinnedEvidenceTruncated)section.append(el('p','Showing up to 20 pinned selections and booking reports. Use your assistant to inspect the remaining records.','muted'));
@@ -146,7 +163,7 @@ function decisionView(decision:ItineraryResearchDecision,onDraft:(item:Itinerary
 }
 export interface ResearchLifecycle {
   change:(id:string,revision:number,archive:boolean)=>Promise<void>;
-  list:(offset:number)=>Promise<{decisions:{id:string;title:string;revision:number;archived_at:string}[];pagination:{hasMore:boolean}}>;
+  list:(offset:number)=>Promise<{decisions:{id:string;title:string;revision:number;archived_at:string;partySize?:DecisionPartySize}[];pagination:{hasMore:boolean}}>;
   error:(error:unknown)=>void;
 }
 export function renderResearch(target:HTMLElement,research:ItineraryResearch|undefined,onDraft:(item:ItineraryItem)=>void,expanded=true,lifecycle?:ResearchLifecycle) {
@@ -163,6 +180,7 @@ export function renderResearch(target:HTMLElement,research:ItineraryResearch|und
       content.textContent='Loading archived research…';
       try{const page=await lifecycle.list(offset);content.replaceChildren();
         for(const row of page.decisions){const card=el('section','','research-decision');card.append(el('h3',row.title),el('p',`Archived · ${new Date(row.archived_at).toLocaleString('en-GB')} · evidence and rationale retained`,'muted'));
+          if(row.partySize&&!row.partySize.matchesTrip)card.append(el('p',`Comparison covers ${row.partySize.decisionAdults} adult(s). The trip has ${row.partySize.tripAdults}.`,'research-notice'));
           const restore=el('button','Restore decision','subtle');restore.type='button';restore.onclick=()=>{restore.disabled=true;void lifecycle.change(row.id,row.revision,false).catch(error=>{restore.disabled=false;lifecycle.error(error);});};card.append(restore);content.append(card);}
         for(const [label,next] of [['Previous',offset-20],['Next',offset+20]] as const){if(next<0||(label==='Next'&&!page.pagination.hasMore))continue;const b=el('button',label,'subtle');b.type='button';b.onclick=()=>void load(next);content.append(b);}
         if(!page.decisions.length)content.append(el('p','No archived decisions.'));

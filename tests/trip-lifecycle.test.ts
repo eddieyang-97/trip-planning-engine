@@ -7,6 +7,7 @@ import {embedded,migrate} from '../src/database.js';
 import {Core,runOneJob,saveOffer} from '../src/core.js';
 import {flaineTrip,flaineCriteria} from '../src/acceptance.js';
 import {FixtureProvider} from '../src/providers.js';
+import {externalFlightOffer} from './fixtures/external-flight.js';
 import {readItineraryViewLink} from '../src/itinerary-view-links.js';
 import {DomainError,canonical} from '../src/domain.js';
 import {itineraryRoutes} from '../src/itinerary-web.js';
@@ -38,10 +39,10 @@ test('lifecycle migration preserves existing trips and quota while identifying a
     assert.equal((await db.query('select requests from live_search_usage')).rows[0]!.requests,3);
   }finally{await db.close();}
 });
-async function setup(){
+async function setup(adults=flaineTrip.adults){
   const db=await embedded();await migrate(db);const core=new Core(db,true,true),owner={userId:randomUUID(),clientId:'owner-client'},editor={userId:randomUUID(),clientId:'friend-client'};
   for(const a of [owner,editor,{...owner,clientId:'second-client'}])await db.query('insert into client_grants values($1,$2,$3,null)',[a.userId,a.clientId,['read','write','search']]);
-  const create={...flaineTrip,...key()},tripId=(await core.call('create_trip',create,owner)).tripId;
+  const create={...flaineTrip,adults,...key()},tripId=(await core.call('create_trip',create,owner)).tripId;
   const web=(name:any,args:any,user=owner.userId)=>core.callFromWeb(name,args,user);
   const invite=await web('create_itinerary_invite',{...key(),tripId,label:'Fictional editor',role:'editor'});
   await web('accept_itinerary_invite',{...key(),token:invite.token,displayName:'Friend'},editor.userId);
@@ -71,6 +72,80 @@ test('owner archive/restore works across web and MCP; archived discovery, sharin
     await s.db.query("update client_grants set permissions=array['read'] where owner_id=$1 and client_id=$2",[owner.userId,owner.clientId]);
     await assert.rejects(core.call('archive_trip',{...key(),tripId,expectedRevision:plan.trip.lifecycle_revision},owner),code('FORBIDDEN_OR_NOT_FOUND'));
   }finally{await s.db.close();}
+});
+
+test('planned adult count changes preserve evidence, travelers, expenses and existing access',async()=>{
+  const {db,core,owner,editor,web,tripId,link}=await setup(1);
+  try{
+    const {travelerId}=await web('manage_trip_traveler',{...key(),tripId,expectedRevision:1,change:{action:'add',name:'Fictional traveler'}});
+    await web('add_itinerary_item',{...key(),tripId,expectedRevision:2,item:{...note,travelerIds:[travelerId]}});
+    await web('save_trip_expense',{...key(),tripId,expectedRevision:0,expense:{
+      title:'Fictional expense',paidOn:flaineTrip.startDate,payerId:travelerId,currency:'GBP',amountMinor:5000,travelerIds:[travelerId],
+    }});
+    const criteria={...flaineCriteria,adults:1,assumptions:[]};
+    const flight=await core.call('create_decision',{...key(),tripId,title:'Original flight',criteria},owner);
+    const {decisionId}=flight;
+    const {external:_external,...offer}=externalFlightOffer();
+    const saved=await core.call('save_candidate',{...key(),decisionId,expectedRevision:1,offer:{...offer,adults:1}},owner);
+    const selected=await core.call('select_candidate',{...key(),decisionId,expectedRevision:saved.revision,
+      observationId:saved.observationId,rationale:'Original choice',acknowledgeConditional:true},owner);
+    await core.call('record_booking',{...key(),decisionId,expectedRevision:selected.revision,selectionId:selected.selectionId,
+      bookedAt:offer.observedAt,note:'Fictional booking report'},owner);
+    const lodging={checkIn:flaineTrip.startDate,checkOut:flaineTrip.endDate,adults:1,currency:'CHF',maximumTotalMinor:null,minimumSleepingPlaces:null};
+    const stay=await core.call('create_stay_decision',{...key(),tripId,title:'Original stay',criteria:lodging},owner);
+    const dining=await core.call('create_dining_decision',{...key(),tripId,title:'Original dinner',criteria:{
+      date:flaineTrip.startDate,meal:'dinner',adults:1,currency:'EUR',localTime:null,timeZone:null,maximumTotalMinor:null,dietaryRequirements:[],
+    }},owner);
+    const plan=()=>web('get_itinerary',{tripId}), read=()=>core.call('get_trip',{tripId},owner);
+    const expenses=()=>web('get_trip_expenses',{tripId,currencyAware:true});
+    const before=await plan(), research=await read(), originalExpenses=await expenses();
+    const change={...key(),tripId,expectedRevision:before.trip.lifecycle_revision,adults:3};
+    for(const adults of [0,11,2.5,'3',null])await assert.rejects(core.call('update_trip',{...change,adults},owner),{name:'ZodError'});
+    await assert.rejects(core.call('update_trip',change,editor),code('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(web('update_trip',change,editor.userId),code('FORBIDDEN_OR_NOT_FOUND'));
+    const update=await core.call('update_trip',change,owner);
+    assert.equal(update.lifecycleRevision,change.expectedRevision+1);
+    assert.equal(update.adults,3);
+    const after=await plan();
+    assert.deepEqual(after.trip.payload,{...before.trip.payload,adults:3});
+    assert.equal(after.revision,before.revision);
+    assert.deepEqual(after.items,before.items);
+    assert.deepEqual(after.travelers,before.travelers);
+    assert.deepEqual(await expenses(),originalExpenses);
+    assert.equal((await web('get_itinerary',{tripId},editor.userId)).trip.payload.adults,3);
+    assert.equal((await readItineraryViewLink(db,{token:link.token})).trip.payload.adults,3);
+
+    const current=await read(), expectedTools={flight:'update_decision_criteria',stay:'create_stay_decision',dining:'create_dining_decision'};
+    for(const decision of current.decisions){
+      const {partySize,...data}=decision;
+      const original=research.decisions.find((row:any)=>row.id===decision.id);
+      assert.deepEqual(partySize,{tripAdults:3,decisionAdults:1,matchesTrip:false,correctionTool:expectedTools[decision.kind as keyof typeof expectedTools]});
+      if(decision.kind==='flight'){
+        const {partySize:_original,...originalData}=original;
+        assert.deepEqual(data,originalData);
+      }
+    }
+    const oldFlight=await core.call('get_decision',{decisionId},owner);
+    assert.equal(oldFlight.observations[0].payload.adults,1);
+    assert.equal(oldFlight.selections[0].id,selected.selectionId);
+    assert.equal(after.research.decisions[0].partySize.matchesTrip,false);
+    assert.equal((await core.call('get_stay_decision',{decisionId:stay.decisionId},owner)).partySize.matchesTrip,false);
+    assert.equal((await core.call('compare_dining',{decisionId:dining.decisionId},owner)).partySize.matchesTrip,false);
+    await assert.rejects(core.call('create_stay_decision',{...key(),tripId,title:'Subgroup',criteria:lodging},owner),code('VALIDATION_ERROR'));
+    const nextStay=await core.call('create_stay_decision',{...key(),tripId,title:'Current stay',criteria:{...lodging,adults:3}},owner);
+    assert.equal((await core.call('compare_stays',{decisionId:nextStay.decisionId},owner)).partySize.matchesTrip,true);
+
+    await assert.rejects(web('update_trip',{...change,...key(),adults:2}),code('REVISION_CONFLICT'));
+    const latest=(await read()).trip.lifecycle_revision;
+    const decrease=await web('update_trip',{...key(),tripId,expectedRevision:latest,adults:1});
+    assert.equal(decrease.lifecycleRevision,latest+1);
+    const noop=await web('update_trip',{...key(),tripId,expectedRevision:decrease.lifecycleRevision,adults:1});
+    assert.equal(noop.unchanged,true);
+    assert.equal(noop.lifecycleRevision,decrease.lifecycleRevision);
+    assert.deepEqual(await core.call('update_trip',change,owner),update);
+    assert.equal((await read()).trip.payload.adults,1);
+    assert.equal((await db.query("select count(*)::int n from mutation_requests where operation='update_trip'")).rows[0]!.n,3);
+  }finally{await db.close();}
 });
 
 test('trip details update across web and MCP preserves archived plans, access and lifecycle guarantees',async()=>{

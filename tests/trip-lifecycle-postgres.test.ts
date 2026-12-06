@@ -19,14 +19,15 @@ test('pooled PostgreSQL serializes competing trip detail edits and prevents late
     const invite=await core.callFromWeb('create_itinerary_invite',{...key(),tripId,label:'Editor',role:'editor'},owner);
     await core.callFromWeb('accept_itinerary_invite',{...key(),token:invite.token,displayName:'Friend'},editor);
     const initial=await core.callFromWeb('get_itinerary',{tripId},owner);
-    const edits=await Promise.allSettled(['Renamed trip one','Renamed trip two'].map(name=>
-      core.callFromWeb('update_trip',{...key(),tripId,expectedRevision:initial.trip.lifecycle_revision,name,destination:'Fictional Alps'},owner)));
+    const edits=await Promise.allSettled([1,3].map(adults=>
+      core.callFromWeb('update_trip',{...key(),tripId,expectedRevision:initial.trip.lifecycle_revision,adults},owner)));
     const [winner]=edits.filter(result=>result.status==='fulfilled');
     assert.equal(edits.filter(result=>result.status==='fulfilled').length,1);
     const [loser]=edits.filter(result=>result.status==='rejected');
     assert.equal(loser?.reason.code,'REVISION_CONFLICT');
     const saved=await core.callFromWeb('get_itinerary',{tripId},owner);
-    assert.equal(saved.trip.payload.name,winner?.value.name);
+    assert.equal(saved.trip.payload.adults,winner?.value.adults);
+    assert.equal(saved.trip.payload.name,initial.trip.payload.name);
     assert.equal(saved.trip.lifecycle_revision,initial.trip.lifecycle_revision+1);
     assert.equal((await db.query("select count(*)::int n from mutation_requests where operation='update_trip'")).rows[0]!.n,1);
     const review=await core.callFromWeb('prepare_trip_action',{...key(),tripId,action:'delete'},owner);

@@ -79,7 +79,7 @@ export async function dispatchItinerary(tx:Queryable,name:keyof typeof itinerary
     for(const item of items){const sourceLink=stayLinks.find(link=>link.itemId===item.id);if(sourceLink)item.sourceLink=sourceLink;}
     return {trip,role,revision:trip.itinerary_revision,items,travelers,
       history:(await tx.query('select * from itinerary_events where trip_id=$1 order by revision desc limit 50',[a.tripId])).rows,
-      research:await itineraryResearch(tx,a.tripId,a.flightDecisionId),stayResearch:await listStayDecisions(tx,a.tripId,userId),diningResearch:await listDiningDecisions(tx,a.tripId,userId)};
+      research:await itineraryResearch(tx,a.tripId,trip.payload.adults,a.flightDecisionId),stayResearch:await listStayDecisions(tx,a.tripId,userId),diningResearch:await listDiningDecisions(tx,a.tripId,userId)};
   }
   if(a.expectedRevision!==trip.itinerary_revision)fail('REVISION_CONFLICT','The plan changed. Reload it before saving your edit.');
   if(name==='manage_trip_traveler')return changeTraveler(tx,a.tripId,trip.itinerary_revision+1,userId,a.change);

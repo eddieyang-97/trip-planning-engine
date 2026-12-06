@@ -86,11 +86,13 @@
     <h2 id="trip-details-title">Edit trip details</h2>
     <label>Trip name<input id="trip-details-name" required maxlength="120" autofocus></label>
     <label>Display destination<input id="trip-details-destination" required maxlength="120"></label>
-    <p class="field-hint">These details appear on the shared itinerary. Saved searches keep their existing criteria.</p>
+    <label>Planned adults<input id="trip-details-adults" type="number" min="1" max="10" step="1" required aria-describedby="trip-details-party-hint"></label>
+    <p id="trip-details-party-hint" class="field-hint">These details appear on the shared itinerary. Named travelers, expense splits and research criteria keep their saved values.</p>
     <p id="trip-details-error" class="form-error" role="alert"></p>
     <div id="trip-details-current" class="field-hint" hidden aria-live="polite">
       <div>Saved name <strong id="trip-details-current-name"></strong></div>
       <div>Saved destination <strong id="trip-details-current-destination"></strong></div>
+      <div>Saved adult count <strong id="trip-details-current-adults"></strong></div>
     </div>
     <button type="button" id="trip-details-refresh" class="subtle" hidden>Review current details</button>
     <div class="dialog-actions"><button type="button" id="trip-details-cancel" class="subtle">Cancel</button><button type="submit" id="trip-details-save">Save changes</button></div>

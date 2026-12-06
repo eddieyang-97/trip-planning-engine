@@ -34,7 +34,10 @@ test('flight research keeps the schedule compact and discloses evidence and arch
   await page.getByRole('button',{name:'Open local trips',exact:true}).click();
   const section=page.locator('.research-decision').filter({has:page.getByRole('heading',{name:'London ↔ Zurich (6 adults)'})});
   const card=section.getByRole('article'),search=section.locator('.research-search-details');
-  await expect(section.locator('.research-notice')).toHaveText('Criteria changed since this search · Limited search coverage. Recheck before choosing.');
+  await expect(section.locator('.research-notice')).toHaveText([
+    'This comparison uses a party of 5. The trip has 2 adults. Ask your assistant to update the flight criteria.',
+    'Criteria changed since this search · Limited search coverage. Recheck before choosing.',
+  ]);
   await expect(section.getByRole('button',{name:'Archive decision',exact:true})).not.toBeVisible();
   await expect(section.getByText('One combined airport query',{exact:false})).not.toBeVisible();
   await expect(card.getByText('Built-in search',{exact:false})).not.toBeVisible();

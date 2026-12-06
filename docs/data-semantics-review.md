@@ -104,6 +104,23 @@ The authorized general-search increment reuses decision/run/candidate/observatio
 
 The existing private run owns a versioned search plan and query scopes in coverage JSONB, with the same deletion/retention boundary as the run. Scope is identified by the existing `(run_id, attempt)` key and committed with intent before dispatch; the attempt ledger remains authoritative for success/failure/uncertainty. Per-pair coverage distinguishes combined scope from individual queries, incomplete return expansion, budget omission and unknown outcomes; none establishes market absence or bookability. Old scopes are not backfilled from current criteria. Legacy queued work preserves its combined plan. No relational migration, ownership change, observation rewrite or quota relaxation is introduced; plan-aware deployment/rollback requires draining older workers. See the [flight guide](hosted-live-search.md#scope).
 
+## Trip party size and screenshot reports
+
+`trips.payload.adults` is the owner's current planned adult count. It is independent
+of represented traveler records, member access and the participant assignments
+pinned to itinerary items or expenses. `update_trip` changes the count under the
+trip's existing lifecycle revision and retry rules. Party-size mismatch is computed
+against each decision's criteria at read time. Past criteria, observations, selections
+and booking reports retain their exact basis.
+
+Screenshot/manual flight reports are private `user_reported` observations authored
+by the authenticated account. They use `external.report` for the type, reference and
+optional separate-ticket evidence, and `external.reportedPrice` for the original
+amount and basis. Missing party size, mandatory costs and supplier availability
+remain unknown. The report follows the existing decision/observation retention rules.
+No screenshot file or synthetic source URL is required. Both additions use existing
+JSON fields and require no backfill.
+
 ## Assistant-sourced flight evidence
 
 Migration 017 extends observation provenance with `assistant_sourced_unverified` and requires an authenticated author and no native run reference for that value. The stored reported price is under `external.reportedPrice`. The database requires the outer price fields to indicate an unknown quote so pre-017 evaluators keep the party total unresolved. The existing owner-private flight decision, candidate identity and immutable observation IDs still control access, disposition, history and deletion. A normalized payload match within the same candidate and provenance reuses prior evidence under the decision lock. Different evidence appends an observation. Selections keep their original observation and evaluation. Research links remain private when a user drafts a tentative shared itinerary item.

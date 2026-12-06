@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {Queryable} from './database.js';
+import {decisionPartySize} from './decision-lifecycle.js';
 import {DomainError,canonical} from './domain.js';
 import {dispatchItinerary,itineraryItemSchema} from './itinerary.js';
 import {evaluateDining,diningCriteriaSchema,diningObservationSchema,diningReads,type DiningToolName,type DiningCriteria,type DiningObservation} from './dining-domain.js';
@@ -7,12 +8,12 @@ import {sameRestaurant,diningSourceUrl} from './dining-identity.js';
 
 const fail=(code:string,message:string):never=>{throw new DomainError(code,message);};
 export async function ownedDining(tx:Queryable,decisionId:string,userId:string,lock=false){
-  return (await tx.query(`select d.*,exists(select 1 from dining_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d join trips t on t.id=d.trip_id where d.id=$1 and t.owner_id=$2 and d.kind='dining' ${lock?'for update of d':''}`,[decisionId,userId])).rows[0]??fail('FORBIDDEN_OR_NOT_FOUND','Dining research is unavailable.');
+  return (await tx.query(`select d.*,(t.payload->>'adults')::int as trip_adults,exists(select 1 from dining_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d join trips t on t.id=d.trip_id where d.id=$1 and t.owner_id=$2 and d.kind='dining' ${lock?'for update of d':''}`,[decisionId,userId])).rows[0]??fail('FORBIDDEN_OR_NOT_FOUND','Dining research is unavailable.');
 }
 export async function listDiningDecisions(tx:Queryable,tripId:string,userId:string){
-  if(!(await tx.query('select id from trips where id=$1 and owner_id=$2',[tripId,userId])).rows.length)fail('FORBIDDEN_OR_NOT_FOUND','Dining research is unavailable.');
-  const rows=(await tx.query("select d.id,d.trip_id,d.title,d.revision,d.kind,d.archived_at,exists(select 1 from dining_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d where trip_id=$1 and kind='dining' and archived_at is null order by title,id limit 21",[tripId])).rows;
-  return {decisions:rows.slice(0,20).map(d=>({...d,webPath:diningPath(tripId,d.id)})),truncated:rows.length>20};
+  const trip=(await tx.query('select payload from trips where id=$1 and owner_id=$2',[tripId,userId])).rows[0]??fail('FORBIDDEN_OR_NOT_FOUND','Dining research is unavailable.');
+  const rows=(await tx.query("select d.id,d.trip_id,d.title,d.revision,d.kind,d.archived_at,(select (c.payload->>'adults')::int from criteria_versions c where c.decision_id=d.id order by version desc limit 1) as criteria_adults,exists(select 1 from dining_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d where trip_id=$1 and kind='dining' and archived_at is null order by title,id limit 21",[tripId])).rows;
+  return {decisions:rows.slice(0,20).map(({criteria_adults,...d})=>({...d,partySize:decisionPartySize(trip.payload.adults,criteria_adults,'dining'),webPath:diningPath(tripId,d.id)})),truncated:rows.length>20};
 }
 const diningPath=(tripId:string,decisionId:string)=>`/itinerary?trip=${tripId}&dining=${decisionId}`;
 async function diningCriteria(tx:Queryable,decisionId:string):Promise<DiningCriteria>{
@@ -24,7 +25,7 @@ async function observation(tx:Queryable,decisionId:string,observationId:string):
   return {...row,id:row.id,candidate_id:row.candidate_id,payload:diningObservationSchema.parse(row.payload)};
 }
 export async function readDiningDecision(tx:Queryable,decisionId:string,userId:string){
-  const decision=await ownedDining(tx,decisionId,userId),criteria=await diningCriteria(tx,decisionId);
+  const {trip_adults,...decision}=await ownedDining(tx,decisionId,userId),criteria=await diningCriteria(tx,decisionId);
   const candidates:{id:string;disposition:string;rationale:string;observations:Record<string,any>[];latestObservationId:string|null;observationCount:number;[key:string]:any}[]=[];
   for(const candidate of (await tx.query('select id,disposition,rationale,rationale_by,rationale_at from candidates where decision_id=$1 order by id limit 20',[decisionId])).rows){
     const count=(await tx.query('select count(*)::int n from observations where candidate_id=$1',[candidate.id])).rows[0]!.n;
@@ -41,7 +42,7 @@ export async function readDiningDecision(tx:Queryable,decisionId:string,userId:s
   const order={eligible:0,conditional:1,ineligible:2};
   // A lower subtotal is not a cheaper meal when its exact full-party total is unknown.
   results.sort((a,b)=>order[a.eligibility]-order[b.eligibility]||(a.totalMinor===null&&b.totalMinor===null?0:a.totalMinor===null?1:b.totalMinor===null?-1:a.totalMinor-b.totalMinor)||a.candidateId.localeCompare(b.candidateId));
-  return {decision,archived:!!decision.archived_at,lifecycleHistory:(await tx.query('select * from decision_lifecycle_events where decision_id=$1 order by revision desc limit 20',[decision.id])).rows,criteria,candidates,selection,links,results,webPath:diningPath(decision.trip_id,decision.id),supplierTransactionMade:false,
+  return {decision,archived:!!decision.archived_at,lifecycleHistory:(await tx.query('select * from decision_lifecycle_events where decision_id=$1 order by revision desc limit 20',[decision.id])).rows,criteria,partySize:decisionPartySize(trip_adults,criteria.adults,'dining'),candidates,selection,links,results,webPath:diningPath(decision.trip_id,decision.id),supplierTransactionMade:false,
     ordering:'Eligibility, then complete exact-date whole-party expected meal total. Unknown totals are never ranked as cheapest. No currency conversion.',
     warning:'Manual/sourced reports are unverified. Selection and saving to the itinerary do not reserve or book.'};
 }
@@ -129,11 +130,11 @@ export async function dispatchDining(tx:Queryable,name:DiningToolName,a:any,user
 }
 
 export async function readDiningSummary(tx:Queryable,decisionId:string,userId:string){
-  const decision=await ownedDining(tx,decisionId,userId),criteria=await diningCriteria(tx,decisionId);
+  const {trip_adults,...decision}=await ownedDining(tx,decisionId,userId),criteria=await diningCriteria(tx,decisionId);
   const s=(await tx.query('select id,observation_id,rationale,evaluation,created_at from selections where decision_id=$1 and superseded_at is null',[decisionId])).rows[0];
   const selected=s?await observation(tx,decisionId,s.observation_id):null;
   const links=(await tx.query(`select l.item_id as "itemId",l.selection_id as "selectionId",l.observation_id as "observationId",i.removed_at as "removedAt",i.payload->>'status' as status from dining_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=$1 order by l.created_at,l.item_id`,[decisionId])).rows;
-  return {criteria,candidateCount:(await tx.query('select count(*)::int n from candidates where decision_id=$1',[decisionId])).rows[0]!.n,
+  return {criteria,partySize:decisionPartySize(trip_adults,criteria.adults,'dining'),candidateCount:(await tx.query('select count(*)::int n from candidates where decision_id=$1',[decisionId])).rows[0]!.n,
     selection:s?{id:s.id,observationId:s.observation_id,candidateId:selected!.candidate_id,rationale:s.rationale,evaluation:s.evaluation,observation:selected!.payload,criteria}:null,
     links,webPath:diningPath(decision.trip_id,decision.id)};
 }

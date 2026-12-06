@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {Queryable} from './database.js';
+import {decisionPartySize} from './decision-lifecycle.js';
 import {DomainError,canonical} from './domain.js';
 import {dispatchItinerary,itineraryItemSchema} from './itinerary.js';
 import {evaluateStay,stayCriteriaSchema,stayObservationSchema,stayReads,type StayToolName,type StayCriteria,type StayObservation} from './stay-domain.js';
@@ -7,12 +8,12 @@ import {sameStayConfiguration,stayListingUrl} from './stay-identity.js';
 
 const fail=(code:string,message:string):never=>{throw new DomainError(code,message);};
 export async function ownedStay(tx:Queryable,decisionId:string,userId:string,lock=false){
-  return (await tx.query(`select d.*,exists(select 1 from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d join trips t on t.id=d.trip_id where d.id=$1 and t.owner_id=$2 and d.kind='stay' ${lock?'for update of d':''}`,[decisionId,userId])).rows[0]??fail('FORBIDDEN_OR_NOT_FOUND','Stay research is unavailable.');
+  return (await tx.query(`select d.*,(t.payload->>'adults')::int as trip_adults,exists(select 1 from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d join trips t on t.id=d.trip_id where d.id=$1 and t.owner_id=$2 and d.kind='stay' ${lock?'for update of d':''}`,[decisionId,userId])).rows[0]??fail('FORBIDDEN_OR_NOT_FOUND','Stay research is unavailable.');
 }
 export async function listStayDecisions(tx:Queryable,tripId:string,userId:string){
-  if(!(await tx.query('select id from trips where id=$1 and owner_id=$2',[tripId,userId])).rows.length)fail('FORBIDDEN_OR_NOT_FOUND','Stay research is unavailable.');
-  const rows=(await tx.query("select d.id,d.trip_id,d.title,d.revision,d.kind,d.archived_at,exists(select 1 from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d where trip_id=$1 and kind='stay' and archived_at is null order by title,id limit 21",[tripId])).rows;
-  return {decisions:rows.slice(0,20).map(d=>({...d,webPath:stayPath(tripId,d.id)})),truncated:rows.length>20};
+  const trip=(await tx.query('select payload from trips where id=$1 and owner_id=$2',[tripId,userId])).rows[0]??fail('FORBIDDEN_OR_NOT_FOUND','Stay research is unavailable.');
+  const rows=(await tx.query("select d.id,d.trip_id,d.title,d.revision,d.kind,d.archived_at,(select (c.payload->>'adults')::int from criteria_versions c where c.decision_id=d.id order by version desc limit 1) as criteria_adults,exists(select 1 from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=d.id and i.payload->>'status'='user_reported_booked') as booking_linked from decisions d where trip_id=$1 and kind='stay' and archived_at is null order by title,id limit 21",[tripId])).rows;
+  return {decisions:rows.slice(0,20).map(({criteria_adults,...d})=>({...d,partySize:decisionPartySize(trip.payload.adults,criteria_adults,'stay'),webPath:stayPath(tripId,d.id)})),truncated:rows.length>20};
 }
 const stayPath=(tripId:string,decisionId:string)=>`/itinerary?trip=${tripId}&stay=${decisionId}`;
 async function stayCriteria(tx:Queryable,decisionId:string):Promise<StayCriteria>{
@@ -24,7 +25,7 @@ async function observation(tx:Queryable,decisionId:string,observationId:string):
   return {...row,id:row.id,candidate_id:row.candidate_id,payload:stayObservationSchema.parse(row.payload)};
 }
 export async function readStayDecision(tx:Queryable,decisionId:string,userId:string){
-  const decision=await ownedStay(tx,decisionId,userId),criteria=await stayCriteria(tx,decisionId);
+  const {trip_adults,...decision}=await ownedStay(tx,decisionId,userId),criteria=await stayCriteria(tx,decisionId);
   const candidates:{id:string;disposition:string;rationale:string;observations:Record<string,any>[];latestObservationId:string|null;observationCount:number;[key:string]:any}[]=[];
   for(const candidate of (await tx.query('select id,disposition,rationale,rationale_by,rationale_at from candidates where decision_id=$1 order by id limit 20',[decisionId])).rows){
     const count=(await tx.query('select count(*)::int n from observations where candidate_id=$1',[candidate.id])).rows[0]!.n;
@@ -41,7 +42,7 @@ export async function readStayDecision(tx:Queryable,decisionId:string,userId:str
   const order={eligible:0,conditional:1,ineligible:2};
   // A lower subtotal is not a cheaper stay when its exact full-party total is unknown.
   results.sort((a,b)=>order[a.eligibility]-order[b.eligibility]||(a.totalMinor===null&&b.totalMinor===null?0:a.totalMinor===null?1:b.totalMinor===null?-1:a.totalMinor-b.totalMinor)||a.candidateId.localeCompare(b.candidateId));
-  return {decision,archived:!!decision.archived_at,lifecycleHistory:(await tx.query('select * from decision_lifecycle_events where decision_id=$1 order by revision desc limit 20',[decision.id])).rows,criteria,candidates,selection,links,results,webPath:stayPath(decision.trip_id,decision.id),supplierTransactionMade:false,
+  return {decision,archived:!!decision.archived_at,lifecycleHistory:(await tx.query('select * from decision_lifecycle_events where decision_id=$1 order by revision desc limit 20',[decision.id])).rows,criteria,partySize:decisionPartySize(trip_adults,criteria.adults,'stay'),candidates,selection,links,results,webPath:stayPath(decision.trip_id,decision.id),supplierTransactionMade:false,
     ordering:'Eligibility, then complete exact-date whole-party total. Unknown totals are never ranked as cheapest. No currency conversion.',
     warning:'Manual/sourced reports are unverified. Selection and saving to the itinerary do not reserve or book.'};
 }
@@ -113,6 +114,8 @@ export async function dispatchStay(tx:Queryable,name:StayToolName,a:any,userId:s
     const existing=(await tx.query('select l.item_id,i.removed_at from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.selection_id=$1',[selected.id])).rows[0];
     if(existing?.removed_at)fail('REVISION_CONFLICT','This selection was already saved and its itinerary item was removed. Review the plan; saving again will not restore or duplicate it.');
     if(existing)return {itemId:existing.item_id,selectionId:selected.id,revision:decision.revision,itineraryRevision:trip.itinerary_revision,alreadySaved:true,supplierTransactionMade:false};
+    if(criteria.adults!==trip.payload.adults)
+      fail('VALIDATION_ERROR','This selection does not cover the current trip party. Create a lodging comparison for the current adult count before saving a stay.');
     const row=await observation(tx,decision.id,selected.observation_id),o=row.payload;
     // Research rationale and evidence remain owner-private in the link/selection, outside shared notes.
     const item=itineraryItemSchema.parse({type:'accommodation',title:o.propertyName,startDate:o.checkIn,startTime:null,endDate:o.checkOut,endTime:null,timeZone:null,endTimeZone:null,
@@ -128,11 +131,11 @@ export async function dispatchStay(tx:Queryable,name:StayToolName,a:any,userId:s
 }
 
 export async function readStaySummary(tx:Queryable,decisionId:string,userId:string){
-  const decision=await ownedStay(tx,decisionId,userId),criteria=await stayCriteria(tx,decisionId);
+  const {trip_adults,...decision}=await ownedStay(tx,decisionId,userId),criteria=await stayCriteria(tx,decisionId);
   const s=(await tx.query('select id,observation_id,rationale,evaluation,created_at from selections where decision_id=$1 and superseded_at is null',[decisionId])).rows[0];
   const selected=s?await observation(tx,decisionId,s.observation_id):null;
   const links=(await tx.query(`select l.item_id as "itemId",l.selection_id as "selectionId",l.observation_id as "observationId",i.removed_at as "removedAt",i.payload->>'status' as status from stay_itinerary_links l join itinerary_items i on i.id=l.item_id where l.decision_id=$1 order by l.created_at,l.item_id`,[decisionId])).rows;
-  return {criteria,candidateCount:(await tx.query('select count(*)::int n from candidates where decision_id=$1',[decisionId])).rows[0]!.n,
+  return {criteria,partySize:decisionPartySize(trip_adults,criteria.adults,'stay'),candidateCount:(await tx.query('select count(*)::int n from candidates where decision_id=$1',[decisionId])).rows[0]!.n,
     selection:s?{id:s.id,observationId:s.observation_id,candidateId:selected!.candidate_id,rationale:s.rationale,evaluation:s.evaluation,observation:selected!.payload,criteria}:null,
     links,webPath:stayPath(decision.trip_id,decision.id)};
 }

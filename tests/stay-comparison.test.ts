@@ -172,6 +172,47 @@ test('new manual prices append evidence while selected observations, independent
   }finally{await db.close();}
 });
 
+test('a party-size change blocks new stay links and preserves existing items and retry receipts',async()=>{
+  const db=await embedded();try{
+    const {core,owner,tripId,decisionId}=await setup(db,2);
+    const next=await core.call('create_stay_decision',{...key(),tripId,title:'Another two-adult option',criteria:stayCriteria(2)},owner);
+    const select=async(id:string)=>{
+      const saved=await core.call('save_stay_candidate',{...key(),decisionId:id,expectedRevision:1,observation:stayObservation(2)},owner);
+      return core.call('select_stay_candidate',{...key(),decisionId:id,expectedRevision:saved.revision,observationId:saved.observationId},owner);
+    };
+    const selected=await select(decisionId),uncommitted=await select(next.decisionId);
+    const args={...key(),decisionId,expectedRevision:selected.revision,expectedItineraryRevision:1,selectionId:selected.selectionId};
+    const committed=await core.call('commit_stay_selection',args,owner);
+    const share=await core.callFromWeb('create_itinerary_view_link',{...key(),tripId,label:'Fictional shared stay'},owner.userId);
+    const before=await core.call('get_itinerary',{tripId},owner);
+    await core.call('update_trip',{...key(),tripId,expectedRevision:before.trip.lifecycle_revision,adults:3},owner);
+
+    const stale={...key(),decisionId:next.decisionId,expectedRevision:uncommitted.revision,
+      expectedItineraryRevision:before.revision,selectionId:uncommitted.selectionId};
+    const wrongParty=(error:unknown)=>error instanceof DomainError&&error.code==='VALIDATION_ERROR'&&/current trip party/.test(error.message);
+    await assert.rejects(core.call('commit_stay_selection',stale,owner),wrongParty);
+    await assert.rejects(core.callFromWeb('commit_stay_selection',{...stale,...key()},owner.userId),wrongParty);
+
+    assert.deepEqual(await core.call('commit_stay_selection',args,owner),committed);
+    const repeated=await core.call('commit_stay_selection',{...args,...key(),expectedRevision:committed.revision,expectedItineraryRevision:before.revision},owner);
+    assert.equal(repeated.itemId,committed.itemId);
+    const historical=await core.call('get_stay_decision',{decisionId:next.decisionId},owner);
+    assert.equal(historical.decision.revision,uncommitted.revision);
+    assert.equal(historical.selection.id,uncommitted.selectionId);
+    assert.equal(historical.selection.observation.quotedAdults,2);
+    assert.equal(historical.links.length,0);
+    assert.equal(historical.partySize.matchesTrip,false);
+    const after=await core.call('get_itinerary',{tripId},owner);
+    assert.equal(after.revision,before.revision);
+    assert.deepEqual(after.items,before.items);
+    const shared=await readItineraryViewLink(db,{token:share.token});
+    assert.equal(shared.trip.payload.adults,3);
+    assert.deepEqual(shared.items.map(item=>item.id),[committed.itemId]);
+    for(const table of ['itinerary_items','itinerary_events','stay_itinerary_links'])assert.equal(await count(db,table),1,table);
+    assert.equal((await db.query("select count(*)::int n from mutation_requests where operation='commit_stay_selection'")).rows[0]!.n,2);
+  }finally{await db.close();}
+});
+
 test('reviewed tentative commit is idempotent, revision guarded and cannot use cross-decision selections',async()=>{
   const db=await embedded();try{
     const {core,owner,tripId,decisionId}=await setup(db),saved=await core.call('save_stay_candidate',{...key(),decisionId,expectedRevision:1,observation:stayObservation()},owner);
