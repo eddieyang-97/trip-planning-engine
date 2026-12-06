@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { canonical, criteriaSchema, DomainError, evaluate, externalFlightEvidence, externalFlightOfferSchema, identity, mutation, offerSchema,
+import { canonical, criteriaSchema, DomainError, evaluate, externalFlightEvidence, externalFlightOfferSchema, identity, mutation, offerSchema, userReportedFlightOfferSchema,
   tripInput, uuid, normalizeOfferTimes, type Actor, type Criteria, type FlightEvidence, type Permission, type Provenance } from './domain.js';
 import type { Database, Queryable } from './database.js';
 import type { FlightProvider } from './providers.js';
@@ -40,7 +40,7 @@ export const schemas = {
   update_decision_criteria: z.strictObject({ ...edit, criteria: criteriaSchema }),
   start_search: z.strictObject({ ...edit, criteriaVersion: z.number().int().positive(), provider: z.enum(['fixture', 'live']) }),
   get_search_run: z.strictObject({ runId: uuid }),
-  save_candidate: z.strictObject({ ...edit, offer: offerSchema }),
+  save_candidate: z.strictObject({ ...edit, offer: userReportedFlightOfferSchema }),
   save_external_flight_offer: z.strictObject({ ...edit, offer: externalFlightOfferSchema }),
   compare_candidates: z.strictObject({ decisionId: uuid, observationIds: z.array(uuid).min(1).max(20), criteriaVersion: z.number().int().positive(), policyReferences: policyReferencesSchema }),
   compare_search_runs: z.strictObject({ previousRunId: uuid, currentRunId: uuid }),
@@ -122,6 +122,12 @@ export async function saveOffer(tx: Queryable, decisionId: string, offer: Flight
   await tx.query('insert into observations(id,decision_id,candidate_id,run_id,provenance,payload,created_by) values($1,$2,$3,$4,$5,$6,$7)',
     [observationId, decisionId, candidateId, runId, provenance, payload, createdBy]);
   return { candidateId, observationId, provenance };
+}
+
+function validateReportedFlight(offer:FlightEvidence,criteria:Criteria){
+  const conflicts=evaluate(offer,criteria).checks.filter(check=>check.verdict==='fail'
+    && ['route','dates','party','stops','departure_cutoff','observation_time'].includes(check.constraint));
+  if(conflicts.length)fail('VALIDATION_ERROR',`Offer conflicts with this decision or observation timestamp (${conflicts.map(check=>check.constraint).join(', ')})`);
 }
 
 export class Core {
@@ -338,12 +344,13 @@ export class Core {
         result = { runId: id, status: 'queued', provenance: 'synthetic' };
       }
     } else if (name === 'save_candidate') {
-      result = await saveOffer(tx, decision.id, a.offer, 'user_reported', null);
+      const offer='external' in a.offer?externalFlightEvidence(a.offer):a.offer;
+      if('external' in offer)validateReportedFlight(offer,active.payload);
+      result = await saveOffer(tx, decision.id, offer, 'user_reported', null, 'external' in offer?actor.userId:null);
+      if('external' in offer)result.webPath=webPath;
     } else if (name === 'save_external_flight_offer') {
       const offer=externalFlightEvidence(a.offer);
-      const conflicts=evaluate(offer,active.payload).checks.filter(check=>check.verdict==='fail'
-        && ['route','dates','party','stops','departure_cutoff','observation_time'].includes(check.constraint));
-      if(conflicts.length)fail('VALIDATION_ERROR',`Offer conflicts with this decision or observation timestamp (${conflicts.map(check=>check.constraint).join(', ')})`);
+      validateReportedFlight(offer,active.payload);
       const saved=await saveOffer(tx,decision.id,offer,'assistant_sourced_unverified',null,actor.userId);
       result={...saved,webPath};
       if(saved.reusedObservation)return {...result,revision:decision.revision};

@@ -80,6 +80,27 @@ Imports are `assistant_sourced_unverified`. Read the original amount, currency a
 
 An identical retry returns the original receipt. Equivalent normalized evidence under a new key with the current revision reuses the observation. Changes in seller, fare details, schedule or observation time preserve distinct evidence. The current web view displays recent observations and pinned selections. Older evidence remains available through paginated MCP read-back.
 
+## Capture a flight offer from a screenshot or manual report
+
+Use `save_candidate` with the current flight decision revision and an idempotency
+key. Set `offer.external.source` to the reported source and
+`offer.external.report` to `{kind: "screenshot", reference: "Flight summary shared by traveler"}`
+(or use `kind: "manual"`). Record `offer.observedAt` and the flight segments.
+Leave `adults` absent or null if the evidence does not show the adult count.
+Use `priceBasis: "unknown"` and `exactPartyQuoted: false` if the price basis and
+party coverage are unclear. Keep the amount and currency as observed, plus
+reported baggage, `report.separateTickets` if known, and unresolved fees or
+availability. A return to a different airport is allowed when the departure
+and return airports are both included in the decision's `origins`.
+
+A screenshot needs only a short, non-sensitive reference. Omit `sourceUrl` and
+`external.linkType` when there is no public link. Optional links follow the same
+HTTPS rules as external imports. The service stores the structured report with
+`user_reported` provenance. `get_decision`, `compare_candidates` and the saved web
+comparison show the observation and the original price separately from the
+unknown comparison total. Recording the evidence creates no booking or supplier
+request.
+
 ## Provider trade-off and cost
 
 [SerpApi documentation](https://serpapi.com/google-flights-api) supports comma-separated airports, passenger/date/cabin/stops parameters, one-way/return types and return expansion tokens. [Flight results](https://serpapi.com/google-flights-results) provide schedule, price and extension text. That is adequate for this bounded discovery increment; a second provider/service is not justified. Seller/fare endpoints trade an extra metered call per chosen pair for detail but do not establish snowboard inventory; the earlier seller stage is deliberately replaced by another itinerary expansion.

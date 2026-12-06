@@ -8,7 +8,7 @@ import {Core,runOneJob} from '../../dist/src/core.js';
 import {embedded,migrate} from '../../dist/src/database.js';
 import {itineraryRoutes} from '../../dist/src/itinerary-web.js';
 import {FixtureProvider} from '../../dist/src/providers.js';
-import {externalFlightCriteria,externalFlightTrip,externalFlightOffer} from '../../dist/tests/fixtures/external-flight.js';
+import {externalFlightCriteria,externalFlightTrip,externalFlightOffer,screenshotFlightOffer} from '../../dist/tests/fixtures/external-flight.js';
 
 const key=()=>({idempotencyKey:randomUUID()});
 
@@ -91,6 +91,17 @@ test('assistant imports flight research, opens the comparison on web, and reads 
     await expect(editor.getByRole('button',{name:'Remove item',exact:true})).toBeHidden();
     await expect(editor.locator('[name="url"]')).toHaveValue('');
     await editor.getByRole('button',{name:'Cancel',exact:true}).click();
+    const screenshot=screenshotFlightOffer();
+    const manual=await call('save_candidate',{...key(),decisionId,expectedRevision:selected.revision,offer:screenshot});
+    await page.goto(manual.webUrl);
+    await page.getByLabel('Local development token').fill(token);
+    await page.getByRole('button',{name:'Open local trips',exact:true}).click();
+    const report=research.getByRole('article').filter({hasText:'GVA → LHR'});
+    await report.locator('summary').click();
+    for(const expected of ['Screenshot · User-reported evidence',screenshot.external.report.reference,'¥42,000',
+      'Basis unknown','Adult count unknown','Separate tickets reported','Availability unknown','One cabin bag reported'])
+      await expect(report).toContainText(expected);
+    await expect(report.getByRole('link')).toHaveCount(0);
     expect(externalRequests).toEqual([]);expect(pageErrors).toEqual([]);
 
     await client.close();
@@ -98,7 +109,11 @@ test('assistant imports flight research, opens the comparison on web, and reads 
     const read=await invoke(fresh,'get_decision',{decisionId});
     const pinned=read.selections[0];
     expect(read.webUrl).toBe(saved.webUrl);
-    expect(read.observations).toHaveLength(4);
+    expect(read.observations).toHaveLength(5);
+    expect(read.observations.find(o=>o.id===manual.observationId)).toMatchObject({
+      provenance:'user_reported',payload:{adults:null,sourceUrl:null,observedAt:screenshot.observedAt,
+        external:{report:screenshot.external.report,reportedPrice:{amountMinor:42000,currency:'JPY',basis:'unknown',exactPartyQuoted:false}}},
+    });
     expect(pinned.id).toBe(selected.selectionId);
     expect(pinned.observation).toMatchObject({id:saved.observationId,provenance:saved.provenance,disposition:'saved',
       payload:{...offer,priceMinor:null,priceBasis:'unknown',exactPartyQuoted:false,

@@ -23,12 +23,12 @@ export async function itineraryResearch(tx:Queryable,tripId:string,tripAdults:nu
   for(const decision of decisions.slice(0,5)) {
     const criteria=(await tx.query('select version,payload from criteria_versions where decision_id=$1 order by version desc limit 1',[decision.id])).rows[0]!;
     const run=(await tx.query('select id,status,criteria_version,created_at,coverage from search_runs where decision_id=$1 order by created_at desc,id desc limit 1',[decision.id])).rows[0];
-    // Keep each distinct external observation visible in the recent window. Other evidence
-    // retains the newest row per candidate/seller/fare and provenance. Pins are independent.
+    // Keep each distinct structured external or manual observation visible. Other evidence
+    // retains the newest row per candidate/seller/fare, party size and provenance.
     const latest=`select distinct on (candidate_id,payload->>'seller',payload->>'fare',payload->>'adults',provenance,
-      case when provenance='assistant_sourced_unverified' then id end) * from observations where decision_id=$1
+      case when payload ? 'external' then id end) * from observations where decision_id=$1
       order by candidate_id,payload->>'seller',payload->>'fare',payload->>'adults',provenance,
-      case when provenance='assistant_sourced_unverified' then id end,created_at desc,id desc`;
+      case when payload ? 'external' then id end,created_at desc,id desc`;
     const count=(await tx.query(`select count(*)::int as n from (${latest}) recent`,[decision.id])).rows[0]!.n;
     const observations=(await tx.query(`select o.*,c.disposition from (${latest}) o
       join candidates c on c.id=o.candidate_id order by o.created_at desc,o.id desc limit 20`,[decision.id])).rows;

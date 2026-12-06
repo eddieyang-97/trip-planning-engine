@@ -60,13 +60,21 @@ function externalDetails(offer:Extract<ItineraryObservation['offer'],{external:u
   const availability={unknown:'Availability unknown',reported_available:'Reported available · unverified',reported_unavailable:'Reported unavailable'};
   const scope={outbound:'Outbound price',inbound:'Return-leg price',round_trip:'Round-trip price',unknown:'Price scope unknown'};
   const details=el('div');
-  details.append(el('p',`${offer.fare} · ${evidence.cabin==='unknown'?'Cabin unknown':evidence.cabin.replaceAll('_',' ')} · ${offer.adults} adults requested`),
+  if(evidence.report){
+    details.append(el('p',`${evidence.report.kind==='screenshot'?'Screenshot':'Manual report'} · User-reported evidence`),
+      el('p',`Evidence reference: ${evidence.report.reference}`));
+    const separate=evidence.report.separateTickets;
+    details.append(el('p',separate==null?'Ticket arrangement unknown':separate?'Separate tickets reported':'Single ticket reported'));
+  }
+  const party=offer.adults===null?'Adult count unknown':evidence.report?`${offer.adults} adult(s) recorded`:`${offer.adults} adults requested`;
+  details.append(el('p',`${offer.fare} · ${evidence.cabin==='unknown'?'Cabin unknown':evidence.cabin.replaceAll('_',' ')} · ${party}`),
     el('p',`${scope[evidence.priceScope]} · ${availability[evidence.availability]}. Full-party total unverified.`),
     el('p',`Outbound baggage: ${evidence.baggage.outbound.join(' · ')||'Unknown'}`));
   if(offer.inbound.length)details.append(el('p',`Return baggage: ${evidence.baggage.inbound.join(' · ')||'Unknown'}`));
   if(evidence.restrictions.length)details.append(el('p',`Restrictions: ${evidence.restrictions.join(' · ')}`));
   details.append(el('p',`Fees to verify: ${evidence.unresolvedFees.join(' · ')||'Unknown'}`),
     el('p',`Coverage: ${evidence.coverageLimitations.join(' · ')||'Unknown'}`));
+  if(evidence.report&&offer.notes.length)details.append(el('p',`Notes: ${offer.notes.join(' · ')}`));
   const link=evidenceLink(offer.sourceUrl,evidence.linkType==='seller_handoff'?'Open reported seller handoff ↗':'Open research source ↗');
   if(link)details.append(link);
   return details;
@@ -103,7 +111,10 @@ function researchCard(observations:ItineraryObservation[],onDraft:(item:Itinerar
       basis.append(el('p',`${offer.adults} adult(s) recorded`),el('p',provenanceLabels[observation.provenance],'muted'));
       const source=evidenceLink(offer.sourceUrl,'Open research source ↗');if(source)basis.append(source);
     }
-    row.append(el('td',external?`${offer.seller} · via ${external.source}`:offer.seller),el('td',amount),basis,el('td',`${stamp(offer.observedAt)} UK`));body.append(row);
+    const observed=el('time',`${stamp(offer.observedAt)} UK`);
+    observed.dateTime=observed.title=offer.observedAt;
+    const observedCell=el('td');observedCell.append(observed);
+    row.append(el('td',external?`${offer.seller} · via ${external.source}`:offer.seller),el('td',amount),basis,observedCell);body.append(row);
   }
   table.append(body);detail.append(table);card.append(detail);
   const actions=el('div','','research-actions');

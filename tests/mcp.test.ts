@@ -10,6 +10,7 @@ import { Core, runOneJob } from '../src/core.js';
 import { embedded, migrate } from '../src/database.js';
 import { flaineCriteria, flaineTrip } from '../src/acceptance.js';
 import { FixtureProvider } from '../src/providers.js';
+import { screenshotFlightOffer } from './fixtures/external-flight.js';
 
 test('official MCP client: authentication, discovery, persisted Flaine flow and structured errors', async () => {
   const db = await embedded(); const http = createServer(); const client = new Client({ name: 'acceptance-test', version: '1.0' });
@@ -92,6 +93,32 @@ test('official MCP client: authentication, discovery, persisted Flaine flow and 
     const compared = await call('compare_candidates', { decisionId: d.decisionId, criteriaVersion: 1, observationIds: ready.observations.map((o: any) => o.id),policyReferences:[{noteId:policy.noteId,version:1}] });
     assert.equal(compared.policyNotes[0].noteId,policy.noteId);
     assert.equal(compared.results.filter((o: any) => o.eligibility === 'eligible').length, 1);
+    const screenshot=screenshotFlightOffer();
+    const capture={decisionId:d.decisionId,expectedRevision:r.revision,idempotencyKey:randomUUID(),offer:screenshot};
+    const snapshot=await call('save_candidate',capture);
+    assert.equal(snapshot.provenance,'user_reported');
+    assert.deepEqual(await call('save_candidate',capture),snapshot);
+    const recorded=(await call('get_decision',{decisionId:d.decisionId})).observations.find((row:any)=>row.id===snapshot.observationId);
+    assert.equal(recorded.created_by,localActor.userId);
+    assert.equal(recorded.payload.sourceUrl,null);
+    assert.equal(recorded.payload.observedAt,screenshot.observedAt);
+    assert.deepEqual(recorded.payload.external.report,screenshot.external.report);
+    assert.equal(recorded.payload.adults,null);
+    const assessment=(await call('compare_candidates',{decisionId:d.decisionId,criteriaVersion:1,observationIds:[snapshot.observationId]})).results[0];
+    assert.equal(assessment.eligibility,'conditional');
+    assert.equal(assessment.checks.find((check:any)=>check.constraint==='party').verdict,'unknown');
+    assert.equal(assessment.totalMinor,null);
+    assert.deepEqual(assessment.observedPrice,{amountMinor:42000,currency:'JPY',basis:'unknown',exactPartyQuoted:false});
+    for(const sourceUrl of ['javascript:alert(1)','http://example.test/fare','https://user:password@example.test/fare','https://example.test/fare?token=fictional']){
+      const rejected=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:snapshot.revision,
+        idempotencyKey:randomUUID(),offer:{...screenshot,sourceUrl,external:{...screenshot.external,linkType:'research'}}}});
+      assert.equal(rejected.isError,true,sourceUrl);
+    }
+    const wrongRoute=await client.callTool({name:'save_candidate',arguments:{...capture,expectedRevision:snapshot.revision,
+      idempotencyKey:randomUUID(),offer:{...screenshot,inbound:screenshot.inbound.map(s=>({...s,destination:'MAN'}))}}});
+    assert.equal(wrongRoute.isError,true);
+    assert.match(String((wrongRoute.structuredContent as any).message),/route/);
+    assert.equal((await db.query("select count(*)::int n from observations where provenance='user_reported'")).rows[0]!.n,1);
     const denied = await client.callTool({ name: 'get_trip', arguments: { tripId: randomUUID() } });
     assert.equal(denied.isError, true); assert.equal((denied.structuredContent as any).code, 'FORBIDDEN_OR_NOT_FOUND');
     const invalid = await client.callTool({ name: 'create_trip', arguments: { ...flaineTrip, idempotencyKey: randomUUID(), owner_id: randomUUID() } });
