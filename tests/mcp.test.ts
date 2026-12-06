@@ -100,9 +100,11 @@ test('official MCP client: authentication, discovery, persisted Flaine flow and 
     await call('archive_trip',{tripId:t.tripId,expectedRevision:currentTrip.trip.lifecycle_revision,idempotencyKey:randomUUID()});
     assert.equal((await call('list_trips',{status:'archived'})).trips[0].id,t.tripId);
     const archivedTrip=await call('get_itinerary',{tripId:t.tripId});
-    const renamed=await call('update_trip',{tripId:t.tripId,expectedRevision:archivedTrip.trip.lifecycle_revision,name:'Fictional ski weekend',destination:'French Alps',idempotencyKey:randomUUID()});
+    const renamed=await call('update_trip',{tripId:t.tripId,expectedRevision:archivedTrip.trip.lifecycle_revision,name:'Fictional ski weekend',destination:'French Alps',adults:3,idempotencyKey:randomUUID()});
     const webPlan=await core.callFromWeb('get_itinerary',{tripId:t.tripId},localActor.userId);
     assert.equal(webPlan.trip.payload.name,renamed.name);
+    assert.equal(webPlan.trip.payload.adults,3);
+    assert.equal(webPlan.research.decisions[0].partySize.matchesTrip,false);
     assert.ok(webPlan.trip.archived_at);
     await call('restore_trip',{tripId:t.tripId,expectedRevision:renamed.lifecycleRevision,idempotencyKey:randomUUID()});
     const review=await call('prepare_trip_action',{tripId:t.tripId,action:'delete',idempotencyKey:randomUUID()});

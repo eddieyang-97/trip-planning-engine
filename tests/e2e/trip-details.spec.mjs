@@ -26,10 +26,13 @@ test('older itinerary markup works with the trip details script',async({page,con
   await expect(page.locator('#edit-trip-details,#trip-details-dialog')).toHaveCount(0);
 });
 
-test('archived trip details can be updated in place on a phone',async({page,context,app})=>{
+test('archived trip details and party size can be updated in place on a phone',async({page,context,app})=>{
   await page.setViewportSize({width:390,height:844});
   await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
   const plan=()=>app.core.callFromWeb('get_itinerary',{tripId:app.tripId},app.owner);
+  await app.call('create_stay_decision',{tripId:app.tripId,title:'Original two-adult stay',criteria:{
+    checkIn:'2027-01-01',checkOut:'2027-01-02',adults:2,currency:'CHF',maximumTotalMinor:null,minimumSleepingPlaces:null,
+  }});
   await app.call('archive_trip',{tripId:app.tripId,expectedRevision:(await plan()).trip.lifecycle_revision});
   await signIn(page,app);
   const url=page.url(),before=await plan();
@@ -42,10 +45,13 @@ test('archived trip details can be updated in place on a phone',async({page,cont
   dialog=await openEditor(page,390);
   await dialog.getByLabel('Trip name').fill('  Updated mountain trip  ');
   await dialog.getByLabel('Display destination').fill('  Alpine valley  ');
+  await expect(dialog.getByLabel('Planned adults')).toHaveValue('2');
+  await dialog.getByLabel('Planned adults').fill('3');
   await dialog.getByRole('button',{name:'Save changes'}).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator('#trip-title')).toHaveText('Updated mountain trip');
   await expect(page.locator('#trip-destination')).toHaveText('Alpine valley');
+  await expect(page.locator('#trip-meta')).toContainText('3 adults');
   await expect(page.locator('#trip-archived')).toBeVisible();
   await expect(page).toHaveURL(url);
   await openDisclosure(page,'trip-switcher');
@@ -53,15 +59,28 @@ test('archived trip details can be updated in place on a phone',async({page,cont
   await expect(page.locator('.trip-choice.active')).toContainText('Alpine valley');
   const after=await plan();
   expect(after.items).toEqual(before.items);
+  expect(after.trip.payload.adults).toBe(3);
   expect(after.trip.archived_at).toEqual(before.trip.archived_at);
   expect(after.trip.lifecycle_revision).toBe(before.trip.lifecycle_revision+1);
 
   dialog=await openEditor(page,390);
   await expect(dialog.getByLabel('Trip name')).toHaveValue('Updated mountain trip');
   await expect(dialog.getByLabel('Display destination')).toHaveValue('Alpine valley');
+  await expect(dialog.getByLabel('Planned adults')).toHaveValue('3');
   await dialog.getByRole('button',{name:'Save changes'}).click();
   await expect(dialog).toBeHidden();
   expect((await plan()).trip.lifecycle_revision).toBe(after.trip.lifecycle_revision);
+
+  await openDisclosure(page,'research-panel');
+  const stay=page.locator('#stay-research');
+  await stay.locator('summary').first().click();
+  await expect(stay).toContainText('This comparison covers 2 adult(s), and the trip has 3.');
+  await stay.getByRole('button',{name:'New lodging comparison'}).click();
+  const create=page.locator('#stay-decision-dialog');
+  await expect(create.getByLabel('Adult travelers')).toHaveValue('3');
+  await create.getByRole('button',{name:'Create lodging comparison'}).click();
+  await expect(create).toBeHidden();
+  expect((await plan()).stayResearch.decisions.map(decision=>decision.partySize.matchesTrip)).toEqual([true,false]);
 });
 
 test('trip details reject a stale desktop draft and retry a lost response without replaying the edit',async({page,context,app})=>{
@@ -69,14 +88,14 @@ test('trip details reject a stale desktop draft and retry a lost response withou
   await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
   await signIn(page,app);
   const plan=()=>app.core.callFromWeb('get_itinerary',{tripId:app.tripId},app.owner);
-  const change=async(name,destination)=>
-    app.call('update_trip',{tripId:app.tripId,expectedRevision:(await plan()).trip.lifecycle_revision,name,destination});
+  const change=async(name,destination,adults)=>
+    app.call('update_trip',{tripId:app.tripId,expectedRevision:(await plan()).trip.lifecycle_revision,name,destination,adults});
   const viewer=await context.newPage();
   await signIn(viewer,app,app.viewerToken);
   await expect(viewer.locator('#edit-trip-details')).toBeHidden();
   await viewer.close();
 
-  await change('Name from another session','Original display destination');
+  await change('Name from another session','Original display destination',3);
   // Discussion advances this tab's lifecycle clock without reloading its labels.
   await page.locator('#trip-discussion').click();
   await page.locator('#comment-body').fill('Advance the lifecycle revision in this tab.');
@@ -93,6 +112,7 @@ test('trip details reject a stale desktop draft and retry a lost response withou
   expect((await plan()).trip.payload.name).toBe('Name from another session');
   await dialog.getByRole('button',{name:'Review current details'}).click();
   await expect(dialog.locator('#trip-details-current-name')).toHaveText('Name from another session');
+  await expect(dialog.getByLabel('Planned adults')).toHaveValue('3');
   await expect(destination).toHaveValue('Draft destination');
   await name.fill('Name from another session');
 

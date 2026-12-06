@@ -16,10 +16,17 @@ to Active. Opening it or passing its end date never restores/archives it.
 
 **Edit trip details** is available to owners in Trip options on desktop or More
 on phones. The owner can also use `update_trip` with a write-authorized MCP
-client. It updates the display name and destination of an active or archived
-trip in place. Shared views show the new values on their next read. Dates,
-traveler assumptions, research criteria, and archive status stay as saved.
-Use the lifecycle revision from the same read as the fields being edited.
+client. Supply the fields to change (`name`, `destination`, or `adults`) and
+use the lifecycle revision from the same read. The planned adult count is an
+integer from 1 to 10 for active and archived trips. Shared views show the new
+count on their next read. Named travelers remain independent of the planning
+count, and existing bookings and expense splits retain their recorded basis.
+
+Research reads flag a mismatch with `partySize` and keep the saved criteria and
+observations visible. Use `update_decision_criteria` for a new flight criteria
+version within the flight limit of nine adults. Create a new lodging or dining
+comparison for the current party. Existing selections and reports keep their
+original basis.
 Review the current values before resubmitting a stale draft. An unchanged
 save leaves the trip revision alone. A saved change requires a fresh deletion
 review.

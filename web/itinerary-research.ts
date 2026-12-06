@@ -1,4 +1,5 @@
 import {airportLocal} from '../src/airport-time.js';
+import type {DecisionPartySize} from '../src/decision-lifecycle.js';
 import type {ItineraryItem} from '../src/itinerary.js';
 import type {ItineraryObservation,ItineraryResearch,ItineraryResearchDecision} from '../src/itinerary-research.js';
 
@@ -99,7 +100,7 @@ function researchCard(observations:ItineraryObservation[],onDraft:(item:Itinerar
     const basis=el('td',`${price.basis==='unknown'?'Basis unknown':price.basis==='party'?'Party fare':'Per person'} · ${price.exactPartyQuoted?'Exact-party basis reported; availability unverified':'Exact-party quote unverified'}`);
     if('external' in offer)basis.append(externalDetails(offer));
     else {
-      basis.append(el('p',provenanceLabels[observation.provenance],'muted'));
+      basis.append(el('p',`${offer.adults} adult(s) recorded`),el('p',provenanceLabels[observation.provenance],'muted'));
       const source=evidenceLink(offer.sourceUrl,'Open research source ↗');if(source)basis.append(source);
     }
     row.append(el('td',external?`${offer.seller} · via ${external.source}`:offer.seller),el('td',amount),basis,el('td',`${stamp(offer.observedAt)} UK`));body.append(row);
@@ -118,6 +119,9 @@ function decisionView(decision:ItineraryResearchDecision,onDraft:(item:Itinerary
   const details=el('details','','research-search-details');
   details.append(el('summary','Search details'));
   header.append(el('h3',decision.title),details);section.append(header);
+  details.append(el('p',`Comparison criteria cover ${decision.criteria.adults} adult(s).`,'muted'));
+  const party=decision.partySize;
+  if(party&&!party.matchesTrip)section.append(el('p',`This comparison uses a party of ${party.decisionAdults}. The trip has ${party.tripAdults} ${party.tripAdults===1?'adult':'adults'}. ${party.correctionTool?'Ask your assistant to update the flight criteria.':'Flight comparisons support up to 9 adults.'}`,'research-notice'));
   const coverage=decision.latestRun?.coverage;
   if(decision.latestRun){
     details.append(el('p',`Latest search: ${decision.latestRun.status} · ${stamp(decision.latestRun.createdAt)} UK · criteria version ${decision.latestRun.criteriaVersion}`,'muted'));
@@ -146,7 +150,7 @@ function decisionView(decision:ItineraryResearchDecision,onDraft:(item:Itinerary
 }
 export interface ResearchLifecycle {
   change:(id:string,revision:number,archive:boolean)=>Promise<void>;
-  list:(offset:number)=>Promise<{decisions:{id:string;title:string;revision:number;archived_at:string}[];pagination:{hasMore:boolean}}>;
+  list:(offset:number)=>Promise<{decisions:{id:string;title:string;revision:number;archived_at:string;partySize?:DecisionPartySize}[];pagination:{hasMore:boolean}}>;
   error:(error:unknown)=>void;
 }
 export function renderResearch(target:HTMLElement,research:ItineraryResearch|undefined,onDraft:(item:ItineraryItem)=>void,expanded=true,lifecycle?:ResearchLifecycle) {
@@ -163,6 +167,7 @@ export function renderResearch(target:HTMLElement,research:ItineraryResearch|und
       content.textContent='Loading archived research…';
       try{const page=await lifecycle.list(offset);content.replaceChildren();
         for(const row of page.decisions){const card=el('section','','research-decision');card.append(el('h3',row.title),el('p',`Archived · ${new Date(row.archived_at).toLocaleString('en-GB')} · evidence and rationale retained`,'muted'));
+          if(row.partySize&&!row.partySize.matchesTrip)card.append(el('p',`Comparison covers ${row.partySize.decisionAdults} adult(s). The trip has ${row.partySize.tripAdults}.`,'research-notice'));
           const restore=el('button','Restore decision','subtle');restore.type='button';restore.onclick=()=>{restore.disabled=true;void lifecycle.change(row.id,row.revision,false).catch(error=>{restore.disabled=false;lifecycle.error(error);});};card.append(restore);content.append(card);}
         for(const [label,next] of [['Previous',offset-20],['Next',offset+20]] as const){if(next<0||(label==='Next'&&!page.pagination.hasMore))continue;const b=el('button',label,'subtle');b.type='button';b.onclick=()=>void load(next);content.append(b);}
         if(!page.decisions.length)content.append(el('p','No archived decisions.'));

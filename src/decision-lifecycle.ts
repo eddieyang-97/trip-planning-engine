@@ -1,6 +1,14 @@
 import {z} from 'zod';
 import {mutation,uuid,DomainError} from './domain.js';
 import type {Queryable} from './database.js';
+export function decisionPartySize(tripAdults:number,decisionAdults:number,kind:string){
+  const matchesTrip=tripAdults===decisionAdults;
+  const correctionTool=matchesTrip?null:kind==='stay'?'create_stay_decision':kind==='dining'?'create_dining_decision':
+    tripAdults<=9?'update_decision_criteria':null;
+  return {tripAdults,decisionAdults,matchesTrip,correctionTool};
+}
+export type DecisionPartySize=ReturnType<typeof decisionPartySize>;
+
 const edit={...mutation,decisionId:uuid,expectedRevision:z.number().int().positive()};
 export const decisionLifecycleSchemas={
   archive_decision:z.strictObject(edit),restore_decision:z.strictObject(edit),
