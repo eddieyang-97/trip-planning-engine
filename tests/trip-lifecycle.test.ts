@@ -74,6 +74,38 @@ test('owner archive/restore works across web and MCP; archived discovery, sharin
   }finally{await s.db.close();}
 });
 
+test('owners can update trip dates without moving items or rewriting other trip details',async()=>{
+  const {db,core,owner,editor,web,tripId,link}=await setup();
+  try{
+    await web('add_itinerary_item',{...key(),tripId,expectedRevision:1,item:note});
+    const before=await web('get_itinerary',{tripId});
+    const change={...key(),tripId,expectedRevision:before.trip.lifecycle_revision,startDate:'2027-02-01',endDate:'2027-02-03'};
+    await assert.rejects(web('update_trip',change,editor.userId),code('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(web('update_trip',{...change,endDate:undefined}),code('VALIDATION_ERROR'));
+    await assert.rejects(web('update_trip',{...change,startDate:'2027-02-30'}),{name:'ZodError'});
+    assert.deepEqual((await web('get_itinerary',{tripId})).trip,before.trip);
+
+    const saved=await core.call('update_trip',change,owner);
+    assert.equal(saved.lifecycleRevision,before.trip.lifecycle_revision+1);
+    const after=await web('get_itinerary',{tripId});
+    assert.deepEqual(after.trip.payload,{...before.trip.payload,startDate:change.startDate,endDate:change.endDate});
+    assert.deepEqual(after.items,before.items);
+    const shared=await readItineraryViewLink(db,{token:link.token});
+    assert.equal(shared.trip.payload.startDate,change.startDate);
+    assert.equal(shared.trip.payload.endDate,change.endDate);
+
+    const endOnly={...key(),tripId,expectedRevision:saved.lifecycleRevision,endDate:change.startDate};
+    const shorter=await web('update_trip',endOnly);
+    assert.equal(shorter.startDate,change.startDate);
+    assert.equal(shorter.endDate,change.startDate);
+    const noop=await web('update_trip',{...endOnly,...key(),expectedRevision:shorter.lifecycleRevision});
+    assert.equal(noop.unchanged,true);
+    assert.equal(noop.lifecycleRevision,shorter.lifecycleRevision);
+    assert.deepEqual(await core.call('update_trip',change,owner),saved);
+    assert.equal((await web('get_itinerary',{tripId})).trip.payload.endDate,shorter.endDate);
+  }finally{await db.close();}
+});
+
 test('planned adult count changes preserve evidence, travelers, expenses and existing access',async()=>{
   const {db,core,owner,editor,web,tripId,link}=await setup(1);
   try{

@@ -1,9 +1,10 @@
 import {isTemporaryReadError} from './itinerary-read-response.js';
 
-type Details = {name:string;destination:string;adults:number};
+type Details = {name:string;destination:string;startDate:string;endDate:string;adults:number};
+type HeaderField = 'startDate'|'adults';
 type Trip = {id:string;payload:Details;lifecycle_revision?:number};
 type Snapshot = Details & {tripId:string;expectedRevision:number};
-type Request = Omit<Snapshot,'adults'> & {adults?:number;idempotencyKey:string};
+type Request = Omit<Snapshot,'startDate'|'endDate'|'adults'> & Partial<Pick<Details,'startDate'|'endDate'|'adults'>> & {idempotencyKey:string};
 
 export function configureTripDetails(options:{
   read:(tripId:string)=>Promise<Trip|null>;
@@ -17,8 +18,12 @@ export function configureTripDetails(options:{
   const open=$<HTMLButtonElement>('edit-trip-details'),dialog=$<HTMLDialogElement>('trip-details-dialog');
   const form=$<HTMLFormElement>('trip-details-form'),name=$<HTMLInputElement>('trip-details-name');
   const destination=$<HTMLInputElement>('trip-details-destination'),error=$('trip-details-error');
+  const startDate=document.querySelector<HTMLInputElement>('#trip-details-start');
+  const endDate=document.querySelector<HTMLInputElement>('#trip-details-end');
   const adults=document.querySelector<HTMLInputElement>('#trip-details-adults');
+  const currentDates=document.getElementById('trip-details-current-dates');
   const currentAdults=document.getElementById('trip-details-current-adults');
+  const headerFields={startDate,adults};
   const save=$<HTMLButtonElement>('trip-details-save'),cancel=$<HTMLButtonElement>('trip-details-cancel');
   const refresh=$<HTMLButtonElement>('trip-details-refresh'),current=$('trip-details-current');
   const currentName=$('trip-details-current-name'),currentDestination=$('trip-details-current-destination');
@@ -27,12 +32,12 @@ export function configureTripDetails(options:{
 
   function snapshotOf(trip:Trip|null):Snapshot|null{
     if(!trip||trip.lifecycle_revision===undefined)return null;
-    const {name,destination,adults}=trip.payload;
-    return {tripId:trip.id,expectedRevision:trip.lifecycle_revision,name,destination,adults};
+    const {name,destination,startDate,endDate,adults}=trip.payload;
+    return {tripId:trip.id,expectedRevision:trip.lifecycle_revision,name,destination,startDate,endDate,adults};
   }
   function controls(){
     name.disabled=destination.disabled=!!(edit?.busy||edit?.pending);
-    if(adults)adults.disabled=name.disabled;
+    for(const field of [startDate,endDate,adults])if(field)field.disabled=name.disabled;
     save.disabled=!!(edit?.busy||edit?.reviewRequired);
     cancel.disabled=refresh.disabled=!!edit?.busy;
     refresh.hidden=!edit?.reviewRequired;
@@ -43,6 +48,7 @@ export function configureTripDetails(options:{
     dialog.close();
     form.reset();
     error.textContent=currentName.textContent=currentDestination.textContent='';
+    if(currentDates)currentDates.textContent='';
     if(currentAdults)currentAdults.textContent='';
     current.hidden=true;
     controls();
@@ -58,15 +64,19 @@ export function configureTripDetails(options:{
       'status' in cause&&[403,404].includes(Number(cause.status)));
   }
 
-  open.onclick=()=>{
+  function openEditor(field:HTMLInputElement|null=name){
     if(!snapshot)return;
     edit={base:snapshot,reviewRequired:false,busy:false};
     name.value=snapshot.name;
     destination.value=snapshot.destination;
+    if(startDate)startDate.value=snapshot.startDate;
+    if(endDate)endDate.value=snapshot.endDate;
     if(adults)adults.value=String(snapshot.adults);
     controls();
     dialog.showModal();
-  };
+    field?.focus();
+  }
+  open.onclick=()=>openEditor();
   cancel.onclick=dismiss;
   dialog.oncancel=event=>{event.preventDefault();if(!edit?.busy)dismiss();};
 
@@ -78,11 +88,16 @@ export function configureTripDetails(options:{
       const latest=snapshotOf(await options.read(draft.base.tripId));
       if(edit!==draft)return;
       if(!latest){unavailable();return;}
+      if(name.value===draft.base.name)name.value=latest.name;
+      if(destination.value===draft.base.destination)destination.value=latest.destination;
+      if(startDate?.value===draft.base.startDate)startDate.value=latest.startDate;
+      if(endDate?.value===draft.base.endDate)endDate.value=latest.endDate;
       if(adults&&adults.valueAsNumber===draft.base.adults)adults.value=String(latest.adults);
       draft.base=snapshot=latest;
       draft.reviewRequired=false;
       currentName.textContent=latest.name;
       currentDestination.textContent=latest.destination;
+      if(currentDates)currentDates.textContent=`Saved dates ${latest.startDate} to ${latest.endDate}`;
       if(currentAdults)currentAdults.textContent=String(latest.adults);
       current.hidden=false;
       error.textContent='Review your draft against the saved details before saving again.';
@@ -99,8 +114,13 @@ export function configureTripDetails(options:{
     if(!draft||draft.busy||draft.reviewRequired)return;
     const {tripId,expectedRevision}=draft.base;
     const request=draft.pending??{tripId,expectedRevision,name:name.value.trim(),destination:destination.value.trim(),
+      ...(startDate&&startDate.value!==draft.base.startDate?{startDate:startDate.value}:{}),
+      ...(endDate&&endDate.value!==draft.base.endDate?{endDate:endDate.value}:{}),
       ...(adults&&adults.valueAsNumber!==draft.base.adults?{adults:adults.valueAsNumber}:{}),idempotencyKey:crypto.randomUUID()};
     if(!request.name||!request.destination){error.textContent='Enter a trip name and destination.';return;}
+    if((request.endDate??draft.base.endDate)<(request.startDate??draft.base.startDate)){
+      error.textContent='End date must be on or after the start date.';endDate?.focus();return;
+    }
     if(request.adults!==undefined&&(!Number.isInteger(request.adults)||request.adults<1||request.adults>10)){
       error.textContent='Enter a whole number of adults from 1 to 10.';return;
     }
@@ -123,10 +143,14 @@ export function configureTripDetails(options:{
     }finally{draft.busy=false;controls();}
   };
 
-  return {update(trip:Trip|null){
-    const next=snapshotOf(trip);
-    if(snapshot?.tripId!==next?.tripId)dismiss();
-    snapshot=next;
-    open.hidden=!next;
-  }};
+  return {
+    canEdit(field:HeaderField){return !!snapshot&&!!headerFields[field];},
+    open(field:HeaderField){openEditor(headerFields[field]);},
+    update(trip:Trip|null){
+      const next=snapshotOf(trip);
+      if(snapshot?.tripId!==next?.tripId)dismiss();
+      snapshot=next;
+      open.hidden=!next;
+    },
+  };
 }
