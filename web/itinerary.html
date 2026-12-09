@@ -86,9 +86,9 @@
     <h2 id="trip-details-title">Edit trip details</h2>
     <label>Trip name<input id="trip-details-name" required maxlength="120" autofocus></label>
     <label>Display destination<input id="trip-details-destination" required maxlength="120"></label>
-    <div class="form-grid">
-      <label>Start date<input id="trip-details-start" type="date" required aria-describedby="trip-details-party-hint"></label>
-      <label>End date<input id="trip-details-end" type="date" required aria-describedby="trip-details-party-hint"></label>
+    <div id="trip-details-dates" class="form-grid" hidden>
+      <label>Start date<input id="trip-details-start" type="date" required disabled aria-describedby="trip-details-party-hint"></label>
+      <label>End date<input id="trip-details-end" type="date" required disabled aria-describedby="trip-details-party-hint"></label>
     </div>
     <label>Planned adults<input id="trip-details-adults" type="number" min="1" max="10" step="1" required aria-describedby="trip-details-party-hint"></label>
     <p id="trip-details-party-hint" class="field-hint">These details appear on the shared itinerary. Existing items, research, named travelers and expenses keep their saved dates and counts.</p>

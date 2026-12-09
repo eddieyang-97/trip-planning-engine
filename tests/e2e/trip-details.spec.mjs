@@ -27,6 +27,30 @@ test('older itinerary markup works with the trip details script',async({page,con
   await expect(page.locator('#trip-meta button')).toHaveCount(0);
 });
 
+test('new itinerary markup allows a pre-date form to submit',async({page,context,app})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
+  await page.route('**/assets/itinerary.js',route=>route.abort());
+  await page.goto(app.origin+'/itinerary');
+
+  // Exercise native form submission with only the fields the previous bundle initialized.
+  const form=page.locator('#trip-details-form');
+  await form.evaluate(form=>{
+    form.closest('dialog').showModal();
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      form.dataset.submitted='true';
+    });
+  });
+  await form.getByLabel('Trip name').fill('Updated mountain trip');
+  await form.getByLabel('Display destination').fill('Alpine valley');
+  await form.getByLabel('Planned adults').fill('3');
+  await expect(form.locator('#trip-details-dates')).toBeHidden();
+  await expect(form.locator('#trip-details-start')).toBeDisabled();
+  await expect(form.locator('#trip-details-end')).toBeDisabled();
+  await form.getByRole('button',{name:'Save changes'}).click();
+  await expect(form).toHaveAttribute('data-submitted','true');
+});
+
 test('archived trip details and party size can be updated in place on a phone',async({page,context,app})=>{
   await page.setViewportSize({width:390,height:844});
   await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
@@ -112,6 +136,8 @@ test('trip details reject a stale desktop draft and retry a lost response withou
   const dialog=page.getByRole('dialog',{name:'Edit trip details'});
   const startDate=dialog.getByLabel('Start date'),endDate=dialog.getByLabel('End date');
   await expect(startDate).toBeFocused();
+  await expect(startDate).toBeEnabled();
+  await expect(endDate).toBeEnabled();
   await expect(startDate).toHaveValue('2027-01-01');
   await expect(endDate).toHaveValue('2027-01-02');
   const name=dialog.getByLabel('Trip name'),destination=dialog.getByLabel('Display destination');

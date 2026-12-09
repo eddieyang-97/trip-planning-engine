@@ -18,8 +18,9 @@ export function configureTripDetails(options:{
   const open=$<HTMLButtonElement>('edit-trip-details'),dialog=$<HTMLDialogElement>('trip-details-dialog');
   const form=$<HTMLFormElement>('trip-details-form'),name=$<HTMLInputElement>('trip-details-name');
   const destination=$<HTMLInputElement>('trip-details-destination'),error=$('trip-details-error');
-  const startDate=document.querySelector<HTMLInputElement>('#trip-details-start');
-  const endDate=document.querySelector<HTMLInputElement>('#trip-details-end');
+  const dates=document.getElementById('trip-details-dates');
+  const startDate=dates?.querySelector<HTMLInputElement>('#trip-details-start')??null;
+  const endDate=dates?.querySelector<HTMLInputElement>('#trip-details-end')??null;
   const adults=document.querySelector<HTMLInputElement>('#trip-details-adults');
   const currentDates=document.getElementById('trip-details-current-dates');
   const currentAdults=document.getElementById('trip-details-current-adults');
@@ -37,7 +38,10 @@ export function configureTripDetails(options:{
   }
   function controls(){
     name.disabled=destination.disabled=!!(edit?.busy||edit?.pending);
-    for(const field of [startDate,endDate,adults])if(field)field.disabled=name.disabled;
+    // Older bundles leave the required date inputs inactive, so their form can still submit.
+    if(dates)dates.hidden=!edit;
+    for(const field of [startDate,endDate])if(field)field.disabled=!edit||name.disabled;
+    if(adults)adults.disabled=name.disabled;
     save.disabled=!!(edit?.busy||edit?.reviewRequired);
     cancel.disabled=refresh.disabled=!!edit?.busy;
     refresh.hidden=!edit?.reviewRequired;
