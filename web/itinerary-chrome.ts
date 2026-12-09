@@ -14,7 +14,7 @@ export function configureItineraryChrome(){
   function researchDefault(){return !phone.matches||researchLinked();}
   function defaults(){switcher.open=!phone.matches;more.open=!phone.matches;tripActions.open=phone.matches;research.open=researchDefault();}
   defaults();phone.addEventListener('change',defaults);
-  $('trip-list').addEventListener('click',event=>{if(phone.matches&&(event.target as HTMLElement).closest('button'))switcher.open=false;});
+  $('trip-list').addEventListener('click',event=>{if(phone.matches&&(event.target as HTMLElement).closest('.trip-choice'))switcher.open=false;});
   more.addEventListener('click',event=>{
     // Action handlers can disable their button before this click bubbles here.
     if(!phone.matches||!(event.target as HTMLElement).closest('button'))return;

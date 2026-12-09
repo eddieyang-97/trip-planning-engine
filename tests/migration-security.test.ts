@@ -32,7 +32,7 @@ test('fresh bootstrap denies browser roles even with permissive default grants; 
     await db.execute('create role anon; create role authenticated; alter default privileges in schema public grant all on tables to anon,authenticated');
     await migrate(db);await migrate(db);
     await assertProtected(db);
-    for(const table of ['trip_travelers','trip_expense_events']){
+    for(const table of ['trip_travelers','trip_expense_events','trip_list_preferences','trip_list_positions']){
       for(const role of roles){
         for(const privilege of privileges)assert.equal((await db.query('select has_table_privilege($1,$2,$3) as allowed',[role,table,privilege])).rows[0]!.allowed,false);
         await assert.rejects(asRole(db,role,`select * from ${table}`),denied);

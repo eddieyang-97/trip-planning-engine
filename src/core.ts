@@ -12,6 +12,7 @@ import {dispatchSharing,sharingSchemas} from './itinerary-sharing.js';
 import {dispatchComments,commentSchemas} from './itinerary-comments.js';
 import {dispatchLifecycle,lifecycleSchemas,lockDecisionTrip} from './trip-lifecycle.js';
 import {activeMember} from './itinerary-sharing.js';
+import {listTrips,moveTrip,tripListSchemas} from './trip-list.js';
 import {dispatchExpense,expenseSchemas} from './trip-expenses.js';
 
 import {decisionLifecycleSchemas,changeDecisionArchive,decisionPartySize} from './decision-lifecycle.js';
@@ -32,7 +33,7 @@ export const schemas = {
   ...sharingSchemas,
   ...commentSchemas,
   ...policySchemas,
-  list_trips: z.strictObject({ status:z.enum(['active','archived','all']).default('active'),limit: z.number().int().min(1).max(50).default(20), offset: z.number().int().min(0).default(0) }),
+  ...tripListSchemas,
   create_trip: tripInput,
   get_trip: z.strictObject({ tripId: uuid }),
   get_decision: z.strictObject({ decisionId: uuid, limit: z.number().int().min(1).max(50).default(20), offset: z.number().int().min(0).default(0) }),
@@ -142,7 +143,7 @@ export class Core {
   }
   // Server-only entry point after direct-session authentication. Never exposed as an MCP argument.
   async callFromWeb(name:ToolName,input:unknown,verifiedUserId:string):Promise<Record<string,any>> {
-    if(!['list_trips','create_trip',...Object.keys(staySchemas),...Object.keys(diningSchemas),...Object.keys(decisionLifecycleSchemas),...Object.keys(lifecycleSchemas),...Object.keys(itinerarySchemas),...Object.keys(webItinerarySchemas),...Object.keys(expenseSchemas),...Object.keys(sharingSchemas),...Object.keys(commentSchemas)].includes(name))fail('FORBIDDEN_OR_NOT_FOUND','Operation unavailable on this web surface');
+    if(!['create_trip',...Object.keys(tripListSchemas),...Object.keys(staySchemas),...Object.keys(diningSchemas),...Object.keys(decisionLifecycleSchemas),...Object.keys(lifecycleSchemas),...Object.keys(itinerarySchemas),...Object.keys(webItinerarySchemas),...Object.keys(expenseSchemas),...Object.keys(sharingSchemas),...Object.keys(commentSchemas)].includes(name))fail('FORBIDDEN_OR_NOT_FOUND','Operation unavailable on this web surface');
     return this.execute(name,input,{userId:uuid.parse(verifiedUserId),clientId:'direct-web-session'},false);
   }
   private async execute(name:ToolName,input:unknown,actor:Actor,checkGrant:boolean):Promise<Record<string,any>> {
@@ -234,11 +235,8 @@ export class Core {
     if(Object.hasOwn(sharingSchemas,name))return dispatchSharing(tx,name as keyof typeof sharingSchemas,a,actor.userId);
     if(Object.hasOwn(itinerarySchemas,name)||Object.hasOwn(webItinerarySchemas,name))return dispatchItinerary(tx,name as keyof typeof itinerarySchemas|keyof typeof webItinerarySchemas,a,actor.userId,fromWeb);
     if (Object.hasOwn(policySchemas,name)) return dispatchPolicy(tx,name as keyof typeof policySchemas,a,actor.userId);
-    if (name === 'list_trips') return { trips: (await tx.query(`select t.id,t.payload,t.created_at,t.itinerary_revision,t.archived_at,t.lifecycle_revision,
-      case when t.owner_id=$1 then 'owner' else (select m.role from itinerary_members m where m.trip_id=t.id and m.user_id=$1 and m.revoked_at is null) end as role from trips t
-      where (t.owner_id=$1 or exists(select 1 from itinerary_members m where m.trip_id=t.id and m.user_id=$1 and m.revoked_at is null))
-      and ($4='all' or ($4='archived' and t.archived_at is not null) or ($4='active' and t.archived_at is null))
-      order by t.created_at,t.id limit $2 offset $3`, [actor.userId, a.limit, a.offset,a.status])).rows };
+    if (name === 'list_trips') return listTrips(tx, actor.userId, a);
+    if (name === 'move_trip') return moveTrip(tx, actor.userId, a);
     if (name === 'create_trip') {
       const { idempotencyKey: _, ...payload } = a;
       const id = randomUUID();

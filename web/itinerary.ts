@@ -15,6 +15,7 @@ import {configureMap} from './itinerary-map.js';
 import {configureMapEditor} from './itinerary-map-editor.js';
 import {configureMembers} from './itinerary-members.js';
 import {configureTripLifecycle} from './trip-lifecycle.js';
+import {configureTripList} from './trip-list.js';
 import {configureTripDetails} from './trip-details.js';
 import {configureDiningComparison} from './dining-comparison.js';
 import {configureStayComparison} from './stay-comparison.js';
@@ -40,6 +41,7 @@ let pending:{signature:string;key:string}|null=null;
 let loading=false,listing=false;
 let anonymousToken:string|null=null,anonymousView=false;
 let tripStatus:'active'|'archived'|'all'='active';
+let tripOrderRevision:number|null=null,orderingTrips=false;
 const accountBoundary=new AccountBoundary();
 let failedRead:{kind:'plan';id:string}|{kind:'trips';selectId?:string}|null=null,lastLoadedAt:Date|null=null;
 function clearTripView(){
@@ -58,6 +60,7 @@ function clearTripView(){
 }
 function clearPrivate(){
   if(anonymousView)return;
+  tripOrderRevision=null;orderingTrips=false;$('trip-order-status').textContent='';
   trips=[];clearTripView();
   tripStatus='active';$<HTMLSelectElement>('trip-filter').value='active';
   $('workspace').hidden=true;$('access').hidden=false;
@@ -163,17 +166,72 @@ async function mutate(operation:string,args:Record<string,unknown>){
   if(!pending||pending.signature!==signature)pending={signature,key:crypto.randomUUID()};
   const result=await api(operation,{...args,idempotencyKey:pending.key});pending=null;return result;
 }
+async function loadTripChoices(){
+  const generation=accountBoundary.generation,status=tripStatus;
+  // A move between pages can shift offsets. Restart once against the new order.
+  for(let attempt=0;attempt<2;attempt++){
+    const collected:Trip[]=[];
+    let revision:number|undefined;
+    for(let offset=0;;offset+=50){
+      const page:{trips:Trip[];orderRevision:number}=await api('list_trips',{status,limit:50,offset});accountBoundary.check(generation);
+      if(revision!==undefined&&revision!==page.orderRevision)break;
+      revision=page.orderRevision;
+      collected.push(...page.trips);
+      if(page.trips.length<50){
+        if(status===tripStatus&&(tripOrderRevision===null||revision>=tripOrderRevision)){
+          trips=collected;tripOrderRevision=revision;
+        }
+        return;
+      }
+    }
+  }
+  throw temporaryReadError('Your trip order is changing. Refresh to load the current list.');
+}
+const tripList=configureTripList($('trip-list'),showPlan,(id,anchor,placement)=>void reorderTrip(id,anchor,placement));
+function renderTripChoices(focusId?:string){
+  chrome.update({tripId:plan?.trip.id??null,tripCount:trips.length,status:tripStatus,researchAllowed:!$('add-research').hidden,activeFlights:!!plan?.research?.decisions.length,switching:!demo&&!anonymousView});
+  tripList.render(trips.map(t=>({id:t.id,name:t.payload.name,
+    summary:`${t.payload.destination} · ${date(t.payload.startDate)}${t.archived_at?' · Archived':''}${t.role==='viewer'?' · Shared, view only':t.role==='editor'?' · Shared, can edit':''}`})),
+    plan?.trip.id,!demo&&!anonymousView,orderingTrips||tripOrderRevision===null,focusId);
+}
+async function reorderTrip(movedTripId:string,anchorTripId:string,placement:'before'|'after'){
+  if(loading||listing||orderingTrips||tripOrderRevision===null)return;
+  const generation=accountBoundary.generation,expectedOrderRevision=tripOrderRevision;
+  const status=$('trip-order-status');
+  orderingTrips=true;renderTripChoices();status.textContent='Saving trip order…';
+  let saved=false;
+  try{
+    await api('move_trip',{movedTripId,anchorTripId,placement,expectedOrderRevision,idempotencyKey:crypto.randomUUID()});
+    saved=true;
+    await loadTripChoices();
+    accountBoundary.check(generation);
+    status.textContent='Trip order saved.';
+  }catch(error){
+    if(generation!==accountBoundary.generation)return;
+    let refreshed=false;
+    if(!saved){
+      try{await loadTripChoices();refreshed=true;}
+      catch{/* Keep reordering disabled until a list refresh succeeds. */}
+    }
+    if(generation===accountBoundary.generation){
+      if(!refreshed)tripOrderRevision=null;
+      status.textContent=saved?'Trip order saved. Refresh to see the current list.':
+        refreshed?errorText(error):'Refresh to check the saved trip order before trying again.';
+    }
+  }finally{
+    if(generation===accountBoundary.generation){
+      orderingTrips=false;renderTripChoices(document.activeElement===document.body?movedTripId:undefined);
+    }
+  }
+}
 async function loadTrips(selectId?:string){
   const generation=accountBoundary.generation,requested=selectId??new URL(location.href).searchParams.get('trip');
   let listLoaded=false;
   listing=true;$<HTMLSelectElement>('trip-filter').disabled=true;$<HTMLButtonElement>('retry-plan').disabled=true;$<HTMLButtonElement>('refresh').disabled=true;
+  if(!orderingTrips)$('trip-order-status').textContent='';
   try{
-  if(!demo){
-    const collected:Trip[]=[];
-    // Retrieve all pages rather than silently hiding older trips.
-    for(let offset=0;;offset+=50){const page=await api('list_trips',{status:tripStatus,limit:50,offset});accountBoundary.check(generation);collected.push(...page.trips);if(page.trips.length<50)break;}
-    trips=collected;
-  }
+  if(!demo)await loadTripChoices();
+  accountBoundary.check(generation);
   listLoaded=true;
   $('workspace').hidden=false;$('access').hidden=true;
   const available=requested&&trips.some(trip=>trip.id===requested);
@@ -294,16 +352,12 @@ function render(){
   discussion.reset();
   calendarExport.reset();
   $('add-research').hidden=!(plan&&!demo&&!anonymousView&&plan.role!=='viewer'&&plan.role!=='editor');
-  chrome.update({tripId:plan?.trip.id??null,tripCount:trips.length,status:tripStatus,researchAllowed:!$('add-research').hidden,activeFlights:!!plan?.research?.decisions.length,switching:!demo&&!anonymousView});
   if($('add-research').hidden)($('add-research') as HTMLDetailsElement).open=false;
   diningComparison.update(plan&&!demo&&!anonymousView&&plan.role!=='viewer'&&plan.role!=='editor'?{tripId:plan.trip.id,revision:plan.revision,name:plan.trip.payload.name,checkIn:plan.trip.payload.startDate,checkOut:plan.trip.payload.endDate,adults:plan.trip.payload.adults}:null);
   stayComparison.update(plan&&!demo&&!anonymousView&&plan.role!=='viewer'&&plan.role!=='editor'?{tripId:plan.trip.id,revision:plan.revision,name:plan.trip.payload.name,checkIn:plan.trip.payload.startDate,checkOut:plan.trip.payload.endDate,adults:plan.trip.payload.adults}:null);
   $('trip-filter').parentElement!.hidden=demo||anonymousView;
   tripLifecycle.update(plan&&!demo&&!anonymousView?{id:plan.trip.id,name:plan.trip.payload.name,archived:!!plan.trip.archived_at,revision:plan.trip.lifecycle_revision??1,role:plan.role??'owner'}:null,!!plan?.trip.archived_at);
-  $('trip-list').replaceChildren(...trips.map(t=>{
-    const b=button(t.payload.name,()=>showPlan(t.id),`trip-choice ${plan?.trip.id===t.id?'active':''}`);
-    b.append(node('span',`${t.payload.destination} · ${date(t.payload.startDate)}${t.archived_at?' · Archived':''}${t.role==='viewer'?' · Shared, view only':t.role==='editor'?' · Shared, can edit':''}`));if(plan?.trip.id===t.id)b.setAttribute('aria-current','page');return b;
-  }));
+  renderTripChoices();
   $('empty-trips').hidden=anonymousView||!!plan||trips.length>0;$('trip-view').hidden=!plan;
   $('empty-trip-title').textContent=tripStatus==='archived'?'No archived trips':'Where are you heading?';
   $('empty-trip-copy').textContent=tripStatus==='archived'?'Choose Active to return to your current plans. Archived trips keep their content and shared access.':'Create a trip, then add the pieces as you decide. Unknown details can wait.';
@@ -520,7 +574,22 @@ async function move(row:Row,direction:'up'|'down'){
 }
 function newTrip(){pending=null;$<HTMLFormElement>('trip-form').reset();$('trip-error').textContent='';$<HTMLDialogElement>('trip-dialog').showModal();}
 $('new-trip').onclick=newTrip;$('first-trip').onclick=newTrip;$('add-item').onclick=()=>addToDay(view==='map'&&mapDay==='all'?'unscheduled':activeDay||'unscheduled');
-$('refresh').onclick=()=>{if(demo)location.reload();else if(plan||anonymousView)showPlan(plan?.trip.id??'');else void loadTrips().catch(e=>message(errorText(e)));};
+async function refreshOpenTrip(id:string){
+  const generation=accountBoundary.generation;
+  await loadPlan(id);
+  try{
+    await loadTripChoices();accountBoundary.check(generation);
+    renderTripChoices();$('trip-order-status').textContent='';
+  }catch{
+    if(generation===accountBoundary.generation)$('trip-order-status').textContent='Unable to refresh the trip list. Try Refresh again.';
+  }
+}
+$('refresh').onclick=()=>{
+  if(demo)location.reload();
+  else if(anonymousView)showPlan(plan?.trip.id??'');
+  else if(plan)void refreshOpenTrip(plan.trip.id).catch(error=>message(errorText(error)));
+  else void loadTrips().catch(error=>message(errorText(error)));
+};
 $('retry-shared-view').onclick=()=>showPlan(plan?.trip.id??'');
 $('retry-plan').onclick=()=>{
   if(failedRead?.kind==='plan')showPlan(failedRead.id);

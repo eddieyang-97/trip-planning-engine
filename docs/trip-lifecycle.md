@@ -143,3 +143,18 @@ sequence into an ordinary new release.
 ## Browser revision reconciliation
 
 Successful same-tab sharing and discussion mutations advance the loaded lifecycle clock without resetting dialogs. Older receipts cannot lower it. An itinerary read older than that clock is fetched again once; continued changes use the existing read-recovery flow. Archive/restore still enforce expected revisions. Delete/leave reviews retain their original token and revision and are never automatically retried.
+
+### Personal trip order
+
+Drag the grip beside a trip in **Your trips**. Select the grip to reveal
+**Earlier** and **Later**, or focus it and use the arrow keys. The order belongs
+to the signed-in account and applies to its owned and invited trips across
+Active, Archived and All trips. Newly visible trips without a saved position
+appear at the end in creation order. Open **Your trips** on a phone to reach the list. Refresh the itinerary to
+see moves made in another tab or through MCP.
+
+Through MCP, call `list_trips` (use `status: "all"` to include archived trips),
+then call `move_trip` with `movedTripId`, `anchorTripId`, `placement` (`before` or
+`after`), `expectedOrderRevision` from the list, and an `idempotencyKey`. The
+tool requires the account's write grant. After a revision conflict, list again
+before choosing a move. The same account order is visible on the web.

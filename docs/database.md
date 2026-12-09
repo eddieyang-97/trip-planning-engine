@@ -237,7 +237,7 @@ Update the relevant ER diagram when an applied migration changes relationships. 
 <a id="changes-since-the-001006-er-baseline-007014"></a>
 <a id="changes-since-the-001006-er-baseline-007016"></a>
 <a id="changes-since-the-001006-er-baseline-007017"></a>
-## Changes since the 001–006 ER baseline (007–018)
+## Changes since the 001–006 ER baseline (007–019)
 
 The diagrams above intentionally preserve the relationships visible in the 14 October baseline. Consult the SQL migrations for the authoritative current schema; these extensions are recorded here to avoid mistaking the old viewer-only diagram for the present model.
 
@@ -255,6 +255,7 @@ The diagrams above intentionally preserve the relationships visible in the 14 Oc
 | [016 — expenses](../migrations/016_trip_expenses.sql) | Append-only `trip_expense_events` keyed by (trip, ledger revision), originally limited to GBP pennies, storing payer and exact shares in validated JSON detail. | Deployed and [hosted-verified](itinerary-web.md#trip-expenses) on 16 November 2026. See [expense semantics](data-semantics-review.md). |
 | [017 — external flight evidence](../migrations/017_external_flight_evidence.sql) | Extends observation provenance with assistant-sourced evidence, requiring an author, structured source metadata and no native run reference. | [Import workflow](hosted-live-search.md#import-research-from-another-flight-tool) and [semantics](data-semantics-review.md#assistant-sourced-flight-evidence). |
 | [018 — expense currencies](../migrations/018_expense_currencies.sql) | Broadens the expense journal currency constraint to three uppercase letters. Application validation uses a [supported currency list and fixed minor-unit precision](../src/expense-split.ts). | Existing GBP rows need no backfill; see [delivery status](implementation.md) for release versus hosted-acceptance evidence. |
+| [019 — personal trip order](../migrations/019_trip_list_order.sql) | Stores an account order revision and private positions keyed by account and trip. | Existing accounts use creation order at revision zero. The additive migration needs no backfill. Rolling back the app preserves preferences for a later rollout. [Usage](trip-lifecycle.md#personal-trip-order). |
 
 Application migrations are applied by [`src/database.ts`](../src/database.ts) and versioned in **`app_schema_migrations`**; the Supabase connector's separate migration history is not necessarily the app's applied migration ledger. Inspect read-only schema metadata if drift is suspected; do not reapply production DDL through the connector without a coordinated approved change. The live Supabase project is not a test database.
 

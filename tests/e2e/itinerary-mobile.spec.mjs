@@ -117,7 +117,7 @@ test('research stays discoverable on a first trip and opens directly from compar
     await expect(page.locator(`#${root} article`).first()).toBeVisible();
   }
   await openDisclosure(page,'trip-switcher');
-  await page.locator('#trip-list').getByRole('button',{name:/Sharing browser fixture/}).click();
+  await page.locator('#trip-list').getByRole('button',{name:/^Sharing browser fixture/}).click();
   await expect(page.locator('#trip-title')).toHaveText('Sharing browser fixture — fictional');
   await expect(page.locator('#refresh')).toBeEnabled();
   expect(new URL(page.url()).searchParams.has('stay')).toBe(false);
