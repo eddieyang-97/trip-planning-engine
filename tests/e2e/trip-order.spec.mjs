@@ -135,3 +135,63 @@ test('an open trip page keeps loading filters after the backend drops ordering m
   await expect(page.locator('.trip-choice').first()).toContainText('Second active fixture');
   await expect(page.locator('.trip-grip')).toHaveCount(0);
 });
+
+test('a late Refresh cannot replace the trip list loaded after creation', async ({page, context, app}) => {
+  await page.setViewportSize({width:1280,height:900});
+  await context.route('**/*', route => new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
+  await page.goto(`${app.origin}/itinerary?trip=${app.tripId}`);
+  await page.locator('#local-token').fill(app.ownerToken);
+  await page.locator('#local-login button').click();
+  await expect(page.locator('#trip-title')).toHaveText('Sharing browser fixture — fictional');
+
+  // Signal after the browser has parsed the held response and run its awaiting code.
+  await page.evaluate(() => {
+    const readJson = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const result = await readJson.call(this);
+      if (this.headers.has('x-fixture-held-list')) {
+        requestAnimationFrame(() => {document.documentElement.dataset.heldListRead = 'true';});
+      }
+      return result;
+    };
+  });
+  let hold, release;
+  const held = new Promise(resolve => {hold = resolve;});
+  const canReply = new Promise(resolve => {release = resolve;});
+  await page.route('**/itinerary-api/list_trips', async route => {
+    const response = await route.fetch();
+    hold(await response.json());
+    await canReply;
+    await route.fulfill({response,headers:{...response.headers(),'x-fixture-held-list':'true'}});
+  },{times:1});
+
+  const list = page.locator('.trip-choice');
+  const newName = 'Created during a sidebar refresh';
+  try {
+    await page.locator('#refresh').click();
+    const old = await held;
+    expect(old.trips.map(trip => trip.id)).toEqual([app.tripId]);
+
+    await page.locator('#new-trip').click();
+    const dialog = page.locator('#trip-dialog');
+    await dialog.getByLabel('Trip name',{exact:true}).fill(newName);
+    await dialog.getByLabel('Destination',{exact:true}).fill('Fictional coast');
+    await dialog.getByLabel('Start date',{exact:true}).fill('2027-03-01');
+    await dialog.getByLabel('End date',{exact:true}).fill('2027-03-02');
+    await dialog.getByRole('button',{name:'Create trip',exact:true}).click();
+    await expect(dialog).toBeHidden();
+    await expect(list).toHaveCount(2);
+    await expect(list.last()).toContainText(newName);
+    const saved = await app.core.callFromWeb('list_trips',{},app.owner);
+    expect(saved.orderRevision).toBe(old.orderRevision);
+    expect(saved.trips.map(trip => trip.payload.name)).toEqual(['Sharing browser fixture — fictional',newName]);
+  } finally {
+    release();
+  }
+
+  await expect(page.locator('html')).toHaveAttribute('data-held-list-read','true');
+  await expect(list).toHaveCount(2);
+  await expect(list.last()).toContainText(newName);
+  await expect(list.last()).toHaveAttribute('aria-current','page');
+  await expect(page.locator('#trip-title')).toHaveText(newName);
+});

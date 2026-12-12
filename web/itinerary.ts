@@ -42,6 +42,7 @@ let loading=false,listing=false;
 let anonymousToken:string|null=null,anonymousView=false;
 let tripStatus:'active'|'archived'|'all'='active';
 let tripOrderRevision:number|null=null,orderingTrips=false;
+let tripListRead=0,appliedTripListRead=0;
 const accountBoundary=new AccountBoundary();
 let failedRead:{kind:'plan';id:string}|{kind:'trips';selectId?:string}|null=null,lastLoadedAt:Date|null=null;
 function clearTripView(){
@@ -167,28 +168,37 @@ async function mutate(operation:string,args:Record<string,unknown>){
   const result=await api(operation,{...args,idempotencyKey:pending.key});pending=null;return result;
 }
 async function loadTripChoices(){
-  const generation=accountBoundary.generation,status=tripStatus;
-  // Changes to order or visibility can shift offsets. Restart once with fresh pages.
-  for(let attempt=0;attempt<2;attempt++){
-    const collected:Trip[]=[];
-    let revision:number|null=null,pageToken:string|null=null;
-    for(let offset=0;;offset+=50){
-      const page:{trips:Trip[];orderRevision?:unknown;pageToken?:unknown}=await api('list_trips',{status,limit:50,offset});accountBoundary.check(generation);
-      const nextRevision=typeof page.orderRevision==='number'&&Number.isSafeInteger(page.orderRevision)&&page.orderRevision>=0?page.orderRevision:null;
-      const nextToken=typeof page.pageToken==='string'?page.pageToken:null;
-      if(offset>0&&(pageToken!==nextToken||revision!==nextRevision))break;
-      revision=nextRevision;pageToken=nextToken;
-      collected.push(...page.trips);
-      if(page.trips.length<50){
-        // An older backend still lists trips. Its response clears reorder capability.
-        if(status===tripStatus&&(revision===null||tripOrderRevision===null||revision>=tripOrderRevision)){
-          trips=collected;tripOrderRevision=revision;
+  const generation=accountBoundary.generation,status=tripStatus,read=++tripListRead;
+  // Creation and access changes can leave the account's order revision unchanged.
+  const superseded=()=>status!==tripStatus||read<appliedTripListRead;
+  try{
+    // Changes to order or visibility can shift offsets. Restart once with fresh pages.
+    for(let attempt=0;attempt<2;attempt++){
+      const collected:Trip[]=[];
+      let revision:number|null=null,pageToken:string|null=null;
+      for(let offset=0;;offset+=50){
+        const page:{trips:Trip[];orderRevision?:unknown;pageToken?:unknown}=await api('list_trips',{status,limit:50,offset});
+        accountBoundary.check(generation);
+        if(superseded())return false;
+        const nextRevision=typeof page.orderRevision==='number'&&Number.isSafeInteger(page.orderRevision)&&page.orderRevision>=0?page.orderRevision:null;
+        const nextToken=typeof page.pageToken==='string'?page.pageToken:null;
+        if(offset>0&&(pageToken!==nextToken||revision!==nextRevision))break;
+        revision=nextRevision;pageToken=nextToken;
+        collected.push(...page.trips);
+        if(page.trips.length<50){
+          if(revision!==null&&tripOrderRevision!==null&&revision<tripOrderRevision)return false;
+          // An older backend still lists trips. Its response clears reorder capability.
+          trips=collected;tripOrderRevision=revision;appliedTripListRead=read;
+          return true;
         }
-        return;
       }
     }
+    throw temporaryReadError('Your trip list is changing. Refresh to load the current list.');
+  }catch(error){
+    accountBoundary.check(generation);
+    if(superseded())return false;
+    throw error;
   }
-  throw temporaryReadError('Your trip list is changing. Refresh to load the current list.');
 }
 const tripList=configureTripList($('trip-list'),showPlan,(id,anchor,placement)=>void reorderTrip(id,anchor,placement));
 function renderTripChoices(focusId?:string){
@@ -591,8 +601,8 @@ async function refreshOpenTrip(id:string){
   const generation=accountBoundary.generation;
   await loadPlan(id);
   try{
-    await loadTripChoices();accountBoundary.check(generation);
-    renderTripChoices();$('trip-order-status').textContent='';
+    const applied=await loadTripChoices();accountBoundary.check(generation);
+    if(applied){renderTripChoices();$('trip-order-status').textContent='';}
   }catch{
     if(generation===accountBoundary.generation)$('trip-order-status').textContent='Unable to refresh the trip list. Try Refresh again.';
   }
