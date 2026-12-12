@@ -329,12 +329,21 @@ test('an archive between discovery and detail cannot put an archived stay into t
     await expect(page.locator('#refresh')).toBeEnabled();
   }
   const choice=page.locator('#stay-decision-choice');
+  let planReads=0;
+  page.on('request',request=>{if(request.url().endsWith('/itinerary-api/get_itinerary'))planReads++;});
   await open(`${app.origin}/itinerary?trip=${tripId}`);
   await expect(choice).toHaveValue(other.decisionId);
   await expect(choice.locator('option')).toHaveText(['Second fictional stay']);
   await expect(page.locator('#stay-research article')).toHaveCount(0);
   expect(new URL(page.url()).searchParams.has('stay')).toBe(false);
+  await openDisclosure(page,'research-panel');
+  await page.getByText('Archived research (1)',{exact:true}).click();
+  const archived=page.locator('#research .research-decision').filter({hasText:current.decision.title});
+  await expect(archived.getByRole('button',{name:'Restore decision'})).toBeEnabled();
+  expect(planReads).toBe(2);
+
   await open(app.webUrl);
+  expect(planReads).toBe(3);
   await expect(page.locator('#stay-research article')).toHaveCount(2);
   await expect(choice.locator('option')).toHaveText(['Second fictional stay']);
   await choice.selectOption(other.decisionId);

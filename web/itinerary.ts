@@ -278,7 +278,7 @@ async function loadPlan(id:string){
   const generation=accountBoundary.generation,previous=plan&&(anonymousView||plan.trip.id===id)?plan:null;
   if(!previous)clearTripView();
   loading=true;$<HTMLSelectElement>('trip-filter').disabled=true;$<HTMLButtonElement>('retry-plan').disabled=true;$<HTMLButtonElement>('refresh').disabled=true;message('Loading your itinerary…');
-  try{
+  async function readAndRender(){
     if(!demo){
       if(anonymousView&&!anonymousToken)throw Error('This view link is incomplete. Ask the owner for a new link.');
       const params=new URL(location.href).searchParams;
@@ -302,11 +302,22 @@ async function loadPlan(id:string){
     if(url.searchParams.has('flight')&&!plan!.research?.decisions.some(d=>d.id===url.searchParams.get('flight')))url.searchParams.delete('flight');
     url.searchParams.set('trip',plan!.trip.id);history.replaceState(sameTrip?history.state:null,'',url);
     render();message('');
-    if(!demo&&!anonymousView&&plan!.role!=='viewer'&&plan!.role!=='editor'){await Promise.all([stayComparison.refresh(),diningComparison.refresh()]);}
+  }
+  try{
+    await readAndRender();
+    if(!demo&&!anonymousView&&plan?.trip.id===id&&plan.role!=='viewer'&&plan.role!=='editor'){
+      const changes=await Promise.all([stayComparison.discover(),diningComparison.discover()]);
+      // Both details can race an archive after the plan snapshot. Reconcile
+      // the archive count once without restarting comparison discovery.
+      if(changes.some(Boolean)&&plan?.trip.id===id){
+        accountBoundary.check(generation);
+        await readAndRender();
+      }
+    }
   }catch(error){
     accountBoundary.check(generation);
     if(isTemporaryReadError(error)){
-      failedRead={kind:'plan',id};showReadRecovery(!!previous,'Unable to load your itinerary');
+      failedRead={kind:'plan',id};showReadRecovery(!!plan,'Unable to load your itinerary');
       if(anonymousView)$('shared-unavailable').hidden=true;
     }else{
       clearTripView();

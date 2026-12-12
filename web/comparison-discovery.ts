@@ -45,8 +45,9 @@ export function comparisonDiscovery<T extends Comparison>(kind:ComparisonKind,op
     display(entries,value);
     options.report(kind,{active,attention});
   }
-  async function refresh(choice?:string){
+  async function discover(choice?:string){
     if(!tripId)return;
+    let archiveChanged=false;
     const read=++ticket;
     if(choice){
       selected=choice;direct=null;
@@ -76,6 +77,7 @@ export function comparisonDiscovery<T extends Comparison>(kind:ComparisonKind,op
           // Archive can also race the list read or a selector change.
           entries=entries.filter(entry=>entry.id!==selected);
           if(direct!==selected){
+            archiveChanged=true;
             link(null);
             selected=entries[0]?.id??null;
             continue;
@@ -95,6 +97,11 @@ export function comparisonDiscovery<T extends Comparison>(kind:ComparisonKind,op
       error.textContent=e instanceof Error?e.message:`Unable to load ${label} research. Try again.`;
       show(null,true);
     }
+    return archiveChanged;
+  }
+  // Standalone changes (e.g. choosing a comparison) have no enclosing plan load.
+  async function refresh(choice?:string){
+    if(await discover(choice))refreshPlan();
   }
   // Refresh the archive count and restore controls along with the comparison.
   function refreshPlan(){
@@ -102,5 +109,5 @@ export function comparisonDiscovery<T extends Comparison>(kind:ComparisonKind,op
   }
   details.ontoggle=()=>{if(details.open&&selected&&!direct)link(selected);};
   chooser.onchange=()=>void refresh(chooser.value);
-  return {start,reset,refresh,refreshPlan};
+  return {start,reset,discover,refresh,refreshPlan};
 }
