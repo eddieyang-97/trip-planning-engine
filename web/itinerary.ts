@@ -88,7 +88,7 @@ function setView(next:View,jump=true){
   if(view==='map'){itineraryMap.show(mapDay);if(mapDay==='all'){for(const a of $('day-nav').querySelectorAll('a'))a.removeAttribute('aria-current');}else markDay(mapDay);}else itineraryMap.hide();
   $('map-all-days').setAttribute('aria-pressed',String(mapDay==='all'));
   $('view-overview').setAttribute('aria-pressed',String(view==='overview'));$('view-details').setAttribute('aria-pressed',String(view==='details'));
-  const url=new URL(location.href);url.searchParams.set('view',view);history.replaceState(null,'',url);
+  const url=new URL(location.href);url.searchParams.set('view',view);history.replaceState(history.state,'',url);
   for(const link of $('day-nav').querySelectorAll<HTMLAnchorElement>('a'))link.href=view==='map'?'#map-view':`#${view==='overview'?'overview-day':'day'}-${link.dataset.day}`;
   if(jump&&activeDay&&view!=='map')jumpDay(activeDay);
 }
@@ -297,10 +297,12 @@ async function loadPlan(id:string){
     failedRead=null;lastLoadedAt=new Date();$('plan-recovery').hidden=true;
     if(anonymousView){trips=[{...plan!.trip,role:'viewer'}];$('shared-unavailable').hidden=true;}
     const url=new URL(location.href);
-    if(url.searchParams.get('trip')!==plan!.trip.id){url.searchParams.delete('stay');url.searchParams.delete('dining');url.searchParams.delete('flight');}
-    url.searchParams.set('trip',plan!.trip.id);history.replaceState(null,'',url);
+    const sameTrip=url.searchParams.get('trip')===plan!.trip.id;
+    if(!sameTrip){url.searchParams.delete('stay');url.searchParams.delete('dining');url.searchParams.delete('flight');}
+    if(url.searchParams.has('flight')&&!plan!.research?.decisions.some(d=>d.id===url.searchParams.get('flight')))url.searchParams.delete('flight');
+    url.searchParams.set('trip',plan!.trip.id);history.replaceState(sameTrip?history.state:null,'',url);
     render();message('');
-    if(!demo&&!anonymousView&&plan!.role!=='viewer'&&plan!.role!=='editor'){await stayComparison.refresh();await diningComparison.refresh();}
+    if(!demo&&!anonymousView&&plan!.role!=='viewer'&&plan!.role!=='editor'){await Promise.all([stayComparison.refresh(),diningComparison.refresh()]);}
   }catch(error){
     accountBoundary.check(generation);
     if(isTemporaryReadError(error)){
@@ -330,8 +332,9 @@ const travelers=configureTravelers(async({tripId,revision},change)=>{
 },renderSchedule);
 const expenses=configureExpenses({read:tripId=>api('get_trip_expenses',{tripId,currencyAware:true}),mutate:api});
 const members=configureMembers($('trip-members'),api);
-const diningComparison=configureDiningComparison($('dining-research'),{api,mutate,reload:loadPlan,message});
-const stayComparison=configureStayComparison($('stay-research'),{api,mutate,reload:loadPlan,message});
+const comparisonOptions={api,mutate,reload:loadPlan,message,report:chrome.reportComparison};
+const diningComparison=configureDiningComparison($('dining-research'),comparisonOptions);
+const stayComparison=configureStayComparison($('stay-research'),comparisonOptions);
 const tripLifecycle=configureTripLifecycle(mutate,async(action,id)=>{
   clearTripView();const url=new URL(location.href);url.searchParams.delete('trip');history.replaceState(null,'',url);
   if(action==='archive'||action==='restore')tripStatus='active';$<HTMLSelectElement>('trip-filter').value=tripStatus;

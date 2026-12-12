@@ -260,3 +260,84 @@ test('an unknown home layout saves without invented units; explicit layouts vali
   for(const table of ['itinerary_items','booking_records','search_runs'])expect((await app.db.query(`select count(*)::int n from ${table}`)).rows[0].n).toBe(0);
   expect(externalRequests).toEqual([]);
 });
+
+test('MCP archive drops the last open stay on refresh, while its original link remains read-only',async({page,context,app})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
+  const {tripId,decisionId}=app;
+  async function login(){
+    await page.getByLabel('Local development token').fill(app.ownerToken);
+    await page.getByRole('button',{name:'Open local trips',exact:true}).click();
+    await expect(page.locator('#refresh')).toBeEnabled();
+  }
+  await page.goto(app.webUrl+'&view=details');
+  await login();
+  const panel=page.locator('#stay-research'),research=page.locator('#research-panel');
+  await expect(panel.locator('article')).toHaveCount(2);
+  const before=await app.tool('get_stay_decision',{decisionId});
+  await app.tool('archive_decision',{decisionId,expectedRevision:before.decision.revision,idempotencyKey:randomUUID()});
+  expect((await app.tool('list_stay_decisions',{tripId})).decisions).toEqual([]);
+  await openDisclosure(page,'plan-more');
+  await page.locator('#refresh').click();
+  await expect(page.locator('#refresh')).toBeEnabled();
+  await expect(panel).toHaveJSProperty('hidden',true);
+  await expect(panel.locator('article,option')).toHaveCount(0);
+  await expect(research).toBeHidden();
+  expect(new URL(page.url()).searchParams.has('stay')).toBe(false);
+  expect(new URL(page.url()).searchParams.get('view')).toBe('details');
+  await page.reload();
+  await login();
+  await expect(research).toBeHidden();
+  await openDisclosure(page,'plan-more');
+  await page.getByRole('button',{name:'Show research'}).click();
+  await expect(research).toBeVisible();
+  await expect(page.locator('#research-summary')).not.toContainText('Flights');
+  await expect(page.getByText('Archived research (1)',{exact:true})).toBeVisible();
+
+  await page.goto(app.webUrl);
+  await login();
+  await expect(panel.getByText(/This comparison is archived/)).toBeVisible();
+  await expect(panel.locator('article')).toHaveCount(2);
+  await expect(panel.locator('option')).toHaveCount(0);
+  await expect(panel.getByRole('button',{name:'Add lodging option'})).toBeDisabled();
+  await expect(panel.getByRole('button',{name:'Review this option'})).toHaveCount(0);
+  await page.getByText('Archived research (1)',{exact:true}).click();
+  await page.getByRole('button',{name:'Restore decision'}).click();
+  await expect(page.locator('#stay-decision-choice')).toHaveValue(decisionId);
+  await expect(panel.getByRole('button',{name:'Add lodging option'})).toBeEnabled();
+  await expect(panel.getByText(/This comparison is archived/)).toHaveCount(0);
+  const restored=await app.tool('get_stay_decision',{decisionId});
+  expect(restored.candidates).toEqual(before.candidates);
+  expect(restored.lifecycleHistory.map(event=>event.action)).toEqual(['restore','archive']);
+  expect((await app.tool('get_itinerary',{tripId})).items).toEqual([]);
+  expect((await app.db.query('select * from booking_records')).rows).toEqual([]);
+});
+
+test('an archive between discovery and detail cannot put an archived stay into the selector',async({page,context,app})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
+  const {tripId,decisionId}=app;
+  const other=await app.tool('create_stay_decision',{tripId,title:'Second fictional stay',criteria:stayCriteria(),idempotencyKey:randomUUID()});
+  const current=await app.tool('get_stay_decision',{decisionId});
+  await page.route('**/itinerary-api/get_stay_decision',async route=>{
+    expect(route.request().postDataJSON().decisionId).toBe(decisionId);
+    await app.tool('archive_decision',{decisionId,expectedRevision:current.decision.revision,idempotencyKey:randomUUID()});
+    await route.continue();
+  },{times:1});
+  async function open(url){
+    await page.goto(url);
+    await page.getByLabel('Local development token').fill(app.ownerToken);
+    await page.getByRole('button',{name:'Open local trips',exact:true}).click();
+    await expect(page.locator('#refresh')).toBeEnabled();
+  }
+  const choice=page.locator('#stay-decision-choice');
+  await open(`${app.origin}/itinerary?trip=${tripId}`);
+  await expect(choice).toHaveValue(other.decisionId);
+  await expect(choice.locator('option')).toHaveText(['Second fictional stay']);
+  await expect(page.locator('#stay-research article')).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has('stay')).toBe(false);
+  await open(app.webUrl);
+  await expect(page.locator('#stay-research article')).toHaveCount(2);
+  await expect(choice.locator('option')).toHaveText(['Second fictional stay']);
+  await choice.selectOption(other.decisionId);
+  await expect(page.locator('#stay-research h3')).toHaveText('Second fictional stay');
+  expect(new URL(page.url()).searchParams.get('stay')).toBe(other.decisionId);
+});
