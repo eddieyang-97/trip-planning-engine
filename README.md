@@ -47,7 +47,7 @@ The synthetic example models four travelers going to Flaine via Geneva, **18–2
 
 ## MCP tools
 
-Representative operations: `list_trips`, `create_trip`, `get_trip`, `create_decision`, `update_decision_criteria`, `start_search`, `get_search_run`, `save_candidate`, `compare_candidates`, `select_candidate`, `record_booking`, itinerary operations and private policy notes. Exposed schemas and authorized client scope are authoritative; the list here is not a complete or guaranteed client catalogue. Background searches return durable run IDs for polling, not a reservation.
+Representative operations: `list_trips`, `move_trip`, `create_trip`, `get_trip`, `create_decision`, `update_decision_criteria`, `start_search`, `get_search_run`, `save_candidate`, `compare_candidates`, `select_candidate`, `record_booking`, itinerary operations and private policy notes. Exposed schemas and authorized client scope are authoritative; the list here is not a complete or guaranteed client catalogue. Background searches return durable run IDs for polling, not a reservation.
 
 ## Repository
 

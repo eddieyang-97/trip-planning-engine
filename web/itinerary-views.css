@@ -208,3 +208,18 @@ dialog.research-capture{overflow:hidden}
 #expenses-dialog summary{cursor:pointer}
 #expense-review:not(:empty){margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px;background:#fff}
 #expense-review h4{margin:0 0 8px}
+
+.trip-list-entry{position:relative;min-width:0}
+.trip-list-reorderable .trip-choice{padding-right:48px;overflow-wrap:anywhere}
+.trip-grip{position:absolute;top:8px;right:2px;width:44px;height:44px;padding:0;border:0;color:var(--muted);background:transparent;font-size:22px;line-height:1;cursor:grab;touch-action:none;user-select:none}
+.trip-grip:hover,.trip-grip[aria-expanded=true]{background:#173c3a12;color:var(--ink)}
+.trip-list-dragging .trip-choice{opacity:.55}
+.trip-list-dragging .trip-grip{cursor:grabbing}
+.trip-list-entry[data-drop]::after{content:'';position:absolute;left:0;right:0;height:3px;border-radius:3px;background:#3b715b;pointer-events:none}
+.trip-list-entry[data-drop=before]::after{top:0}
+.trip-list-entry[data-drop=after]::after{bottom:5px}
+.trip-move-actions:not([hidden]){display:flex;gap:6px;margin:0 6px 8px}
+.trip-move-actions button{flex:1;padding:5px 8px;min-height:36px;font-size:11px}
+#trip-order-status{margin:4px 0;color:var(--muted);font-size:12px;line-height:1.5}
+#trip-order-status:empty{margin:0}
+@media(max-width:700px){.trip-grip{top:2px}}

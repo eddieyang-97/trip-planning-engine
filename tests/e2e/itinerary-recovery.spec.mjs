@@ -180,7 +180,7 @@ test('switching trips never presents the previous trip as a failed-load snapshot
   let fail=true;
   await page.route('**/itinerary-api/get_itinerary',route=>fail?route.fulfill({status:503,json:{error:'Temporary failure'}}):route.continue());
   await openDisclosure(page,'trip-switcher');
-  await page.locator('#trip-list').getByRole('button',{name:/Second fictional trip/}).click();
+  await page.locator('#trip-list').getByRole('button',{name:/^Second fictional trip/}).click();
   await expect(page.locator('#plan-recovery-title')).toHaveText('Unable to load your itinerary');
   await expect(page.locator('#trip-view')).toBeHidden();
   await expect(page.locator('#timeline')).toBeEmpty();
