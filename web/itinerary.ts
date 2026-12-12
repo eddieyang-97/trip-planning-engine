@@ -277,8 +277,8 @@ async function loadPlan(id:string){
       // response can advance the lifecycle clock without refreshing the labels.
       tripDetails?.update(!anonymousView&&loaded.role==='owner'?loaded.trip:null);
       if(!anonymousView){
-        const {name,destination}=loaded.trip.payload;
-        trips=trips.map(trip=>trip.id===id?{...trip,payload:{...trip.payload,name,destination}}:trip);
+        const {name,destination,startDate,endDate,adults}=loaded.trip.payload;
+        trips=trips.map(trip=>trip.id===id?{...trip,payload:{...trip.payload,name,destination,startDate,endDate,adults}}:trip);
       }
     }
     failedRead=null;lastLoadedAt=new Date();$('plan-recovery').hidden=true;
@@ -375,7 +375,17 @@ function render(){
   else if(editor)$('plan-empty').textContent='Add your first item to start building the shared plan.';
   else $('plan-empty').textContent='Add your first item, or open Research to review saved options. Research stays separate until you choose to add it to the plan.';
   $('trip-title').textContent=p.name;$('trip-destination').textContent=p.destination;
-  $('trip-meta').replaceChildren(node('span',`${date(p.startDate)} – ${date(p.endDate,{day:'numeric',month:'short',year:'numeric'})}`),node('span',`${p.adults} adults${demo?' · assumed':''}`),node('span',editor?'Shared · can edit':viewer?'Shared · view only':'Your itinerary'));
+  const dates=`${date(p.startDate)} – ${date(p.endDate,{day:'numeric',month:'short',year:'numeric'})}`;
+  const adults=`${p.adults} ${p.adults===1?'adult':'adults'}${demo?' · assumed':''}`;
+  const detailsControl=(text:string,field:'startDate'|'adults',label:string)=>{
+    if(!tripDetails?.canEdit(field))return node('span',text);
+    const control=button(text,()=>tripDetails.open(field),'trip-meta-edit');
+    control.setAttribute('aria-label',`${text}. ${label}`);
+    control.setAttribute('aria-haspopup','dialog');
+    return control;
+  };
+  $('trip-meta').replaceChildren(detailsControl(dates,'startDate','Edit trip dates'),
+    detailsControl(adults,'adults','Edit adult count'),node('span',editor?'Shared · can edit':viewer?'Shared · view only':'Your itinerary'));
   renderResearch($('research'),plan.research,item=>{
     const existing=plan!.items.find(row=>row.payload.type==='flight'&&row.payload.startDate===item.startDate
       &&row.payload.startTime===item.startTime&&row.payload.endDate===item.endDate&&row.payload.endTime===item.endTime&&row.payload.location===item.location);

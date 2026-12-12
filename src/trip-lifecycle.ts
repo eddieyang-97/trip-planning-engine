@@ -9,8 +9,9 @@ const confirmation={...change,confirmationToken:z.string().regex(/^[A-Za-z0-9_-]
 const tripLabel=(label:string)=>z.string().trim().min(1,`${label} is required.`).max(120,`${label} must be at most 120 characters.`)
   .refine(value=>!/[\r\n\u0000\u2028\u2029]/u.test(value),`${label} must be a single line of text.`);
 export const lifecycleSchemas={
-  update_trip:z.strictObject({...change,name:tripLabel('Trip name').optional(),destination:tripLabel('Destination').optional(),adults:tripAdultsSchema.optional()})
-    .refine(x=>x.name!==undefined||x.destination!==undefined||x.adults!==undefined,'Supply at least one trip detail to update.'),
+  update_trip:z.strictObject({...change,name:tripLabel('Trip name').optional(),destination:tripLabel('Destination').optional(),
+    startDate:z.iso.date().optional(),endDate:z.iso.date().optional(),adults:tripAdultsSchema.optional()})
+    .refine(x=>[x.name,x.destination,x.startDate,x.endDate,x.adults].some(value=>value!==undefined),'Supply at least one trip detail to update.'),
   archive_trip:z.strictObject(change),restore_trip:z.strictObject(change),
   prepare_trip_action:z.strictObject({...mutation,tripId:uuid,action:z.enum(['delete','leave'])}),
   delete_trip:z.strictObject(confirmation),leave_trip:z.strictObject(confirmation),
@@ -28,10 +29,15 @@ export async function dispatchLifecycle(tx:Queryable,name:keyof typeof lifecycle
   else if(!owner)denied();
   if(name==='update_trip'){
     if(a.expectedRevision!==trip.lifecycle_revision)throw new DomainError('REVISION_CONFLICT','Trip details may have changed. Review the current values before saving.');
-    const details={name:a.name??trip.payload.name,destination:a.destination??trip.payload.destination,adults:a.adults??trip.payload.adults};
-    const unchanged=details.name===trip.payload.name&&details.destination===trip.payload.destination&&details.adults===trip.payload.adults;
+    const details={
+      name:a.name??trip.payload.name,destination:a.destination??trip.payload.destination,
+      startDate:a.startDate??trip.payload.startDate,endDate:a.endDate??trip.payload.endDate,adults:a.adults??trip.payload.adults,
+    };
+    if(details.endDate<details.startDate)throw new DomainError('VALIDATION_ERROR','End date must be on or after the start date.');
+    const unchanged=Object.entries(details).every(([field,value])=>trip.payload[field]===value);
     if(!unchanged)await tx.query('update trips set payload=payload || $2::jsonb where id=$1',[trip.id,JSON.stringify(details)]);
     return {tripId:trip.id,name:details.name,destination:details.destination,
+      ...(a.startDate!==undefined||a.endDate!==undefined?{startDate:details.startDate,endDate:details.endDate}:{}),
       ...(a.adults!==undefined?{adults:details.adults}:{}),unchanged,lifecycleRevision:trip.lifecycle_revision};
   }
   if(name==='archive_trip'||name==='restore_trip'){

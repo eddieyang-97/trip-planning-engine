@@ -14,13 +14,15 @@ history, invitations, membership and editing access. An archived banner appears
 when opened, including through an existing view link. Restore returns the trip
 to Active. Opening it or passing its end date never restores/archives it.
 
-**Edit trip details** is available to owners in Trip options on desktop or More
-on phones. The owner can also use `update_trip` with a write-authorized MCP
-client. Supply the fields to change (`name`, `destination`, or `adults`) and
-use the lifecycle revision from the same read. The planned adult count is an
-integer from 1 to 10 for active and archived trips. Shared views show the new
-count on their next read. Named travelers remain independent of the planning
-count, and existing bookings and expense splits retain their recorded basis.
+Owners can select the dates or adult count in the trip header to edit them.
+**Edit trip details** is also available in Trip options on desktop or More on
+phones. A write-authorized MCP client can use `update_trip` with any of
+`name`, `destination`, `startDate`, `endDate` or `adults` and the lifecycle
+revision from the same read. The end date must be on or after the start date.
+The planned adult count is an integer from 1 to 10 for active and archived
+trips. Shared views show the updated details on their next read. Existing
+itinerary items, research and booking reports keep their saved dates. Named
+travelers and expense splits retain their recorded basis.
 
 Research reads flag a mismatch with `partySize` and keep the saved criteria and
 observations visible. Use `update_decision_criteria` for a new flight criteria
