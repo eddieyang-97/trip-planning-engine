@@ -1,12 +1,19 @@
+import type {ComparisonKind,ComparisonStatus} from './comparison-discovery.js';
+
 // Keep phone navigation compact while retaining the same controls on desktop.
 export function configureItineraryChrome(){
   const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
   const phone=matchMedia('(max-width:700px)'),switcher=$<HTMLDetailsElement>('trip-switcher'),more=$<HTMLDetailsElement>('plan-more'),research=$<HTMLDetailsElement>('research-panel'),tripActions=$<HTMLDetailsElement>('trip-actions');
   let tripId:string|null=null, allowed=false, activeFlights=false, override:boolean|null=null;
   const toggle=$('toggle-research');
+  const comparisons:Partial<Record<ComparisonKind,ComparisonStatus>>={};
   function visibility(){
-    const active=activeFlights||!['stay-research','dining-research'].every(id=>$(id).hidden);
-    const visible=allowed&&(override??active);
+    const labels=[activeFlights&&'Flights',comparisons.stay?.active&&'Stays',comparisons.dining?.active&&'Dining'].filter(Boolean);
+    const attention=comparisons.stay?.attention||comparisons.dining?.attention;
+    const active=labels.length>0;
+    if(active&&override===true)override=null;
+    $('research-summary').textContent=labels.join(' · ')||(attention==='archived'?'Archived research':attention?'Load error':'Add options');
+    const visible=allowed&&(override??(active||!!attention));
     research.hidden=!visible;toggle.hidden=!allowed;toggle.textContent=visible?'Hide research':'Show research';toggle.setAttribute('aria-expanded',String(visible));
   }
   toggle.addEventListener('click',()=>{override=research.hidden===true;visibility();if(!research.hidden){research.open=true;research.querySelector<HTMLElement>('summary')!.focus();}});
@@ -25,22 +32,15 @@ export function configureItineraryChrome(){
   });
   document.addEventListener('click',event=>{if(phone.matches&&!more.contains(event.target as Node))more.open=false;});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&phone.matches&&more.open){more.open=false;more.querySelector<HTMLElement>('summary')!.focus();}});
-  // A comparison's existing direct-link/error disclosure must remain visible
-  // even when the surrounding phone research section starts collapsed.
-  research.addEventListener('toggle',event=>{
-    const target=event.target as HTMLDetailsElement;
-    if(target.open&&['stay-research','dining-research'].includes(target.parentElement?.id??''))research.open=true;
-  },true);
-  function researchSummary(){
-    const labels=[['research','Flights'],['stay-research','Stays'],['dining-research','Dining']].filter(([id])=>!$(id!).hidden).map(([,label])=>label);
-    $('research-summary').textContent=labels.join(' · ')||'Add options';visibility();
+  function reportComparison(kind:ComparisonKind,status:ComparisonStatus){
+    comparisons[kind]=status;
+    if(status.attention)research.open=true;
+    visibility();
   }
-  const observer=new MutationObserver(researchSummary);
-  for(const id of ['research','stay-research','dining-research'])observer.observe($(id),{attributes:true,attributeFilter:['hidden']});
-  return {update(next:{tripId:string|null;tripCount:number;status:string;researchAllowed:boolean;activeFlights:boolean;switching:boolean}){
-    if(tripId!==next.tripId){tripId=next.tripId;override=researchLinked()?true:null;research.open=researchDefault();if(phone.matches)more.open=false;}
+  return {reportComparison,update(next:{tripId:string|null;tripCount:number;status:string;researchAllowed:boolean;activeFlights:boolean;switching:boolean}){
+    if(tripId!==next.tripId){tripId=next.tripId;override=null;research.open=researchDefault();if(phone.matches)more.open=false;}
     switcher.hidden=!next.switching;
     $('trip-switcher-count').textContent=`${next.tripCount} ${next.status==='all'?'total':next.status}`;
-    allowed=next.researchAllowed;activeFlights=next.activeFlights;researchSummary();
+    allowed=next.researchAllowed;activeFlights=next.activeFlights;visibility();
   }};
 }

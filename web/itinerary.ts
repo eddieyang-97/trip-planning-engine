@@ -88,7 +88,7 @@ function setView(next:View,jump=true){
   if(view==='map'){itineraryMap.show(mapDay);if(mapDay==='all'){for(const a of $('day-nav').querySelectorAll('a'))a.removeAttribute('aria-current');}else markDay(mapDay);}else itineraryMap.hide();
   $('map-all-days').setAttribute('aria-pressed',String(mapDay==='all'));
   $('view-overview').setAttribute('aria-pressed',String(view==='overview'));$('view-details').setAttribute('aria-pressed',String(view==='details'));
-  const url=new URL(location.href);url.searchParams.set('view',view);history.replaceState(null,'',url);
+  const url=new URL(location.href);url.searchParams.set('view',view);history.replaceState(history.state,'',url);
   for(const link of $('day-nav').querySelectorAll<HTMLAnchorElement>('a'))link.href=view==='map'?'#map-view':`#${view==='overview'?'overview-day':'day'}-${link.dataset.day}`;
   if(jump&&activeDay&&view!=='map')jumpDay(activeDay);
 }
@@ -278,7 +278,7 @@ async function loadPlan(id:string){
   const generation=accountBoundary.generation,previous=plan&&(anonymousView||plan.trip.id===id)?plan:null;
   if(!previous)clearTripView();
   loading=true;$<HTMLSelectElement>('trip-filter').disabled=true;$<HTMLButtonElement>('retry-plan').disabled=true;$<HTMLButtonElement>('refresh').disabled=true;message('Loading your itinerary…');
-  try{
+  async function readAndRender(){
     if(!demo){
       if(anonymousView&&!anonymousToken)throw Error('This view link is incomplete. Ask the owner for a new link.');
       const params=new URL(location.href).searchParams;
@@ -297,14 +297,27 @@ async function loadPlan(id:string){
     failedRead=null;lastLoadedAt=new Date();$('plan-recovery').hidden=true;
     if(anonymousView){trips=[{...plan!.trip,role:'viewer'}];$('shared-unavailable').hidden=true;}
     const url=new URL(location.href);
-    if(url.searchParams.get('trip')!==plan!.trip.id){url.searchParams.delete('stay');url.searchParams.delete('dining');url.searchParams.delete('flight');}
-    url.searchParams.set('trip',plan!.trip.id);history.replaceState(null,'',url);
+    const sameTrip=url.searchParams.get('trip')===plan!.trip.id;
+    if(!sameTrip){url.searchParams.delete('stay');url.searchParams.delete('dining');url.searchParams.delete('flight');}
+    if(url.searchParams.has('flight')&&!plan!.research?.decisions.some(d=>d.id===url.searchParams.get('flight')))url.searchParams.delete('flight');
+    url.searchParams.set('trip',plan!.trip.id);history.replaceState(sameTrip?history.state:null,'',url);
     render();message('');
-    if(!demo&&!anonymousView&&plan!.role!=='viewer'&&plan!.role!=='editor'){await stayComparison.refresh();await diningComparison.refresh();}
+  }
+  try{
+    await readAndRender();
+    if(!demo&&!anonymousView&&plan?.trip.id===id&&plan.role!=='viewer'&&plan.role!=='editor'){
+      const changes=await Promise.all([stayComparison.discover(),diningComparison.discover()]);
+      // Both details can race an archive after the plan snapshot. Reconcile
+      // the archive count once without restarting comparison discovery.
+      if(changes.some(Boolean)&&plan?.trip.id===id){
+        accountBoundary.check(generation);
+        await readAndRender();
+      }
+    }
   }catch(error){
     accountBoundary.check(generation);
     if(isTemporaryReadError(error)){
-      failedRead={kind:'plan',id};showReadRecovery(!!previous,'Unable to load your itinerary');
+      failedRead={kind:'plan',id};showReadRecovery(!!plan,'Unable to load your itinerary');
       if(anonymousView)$('shared-unavailable').hidden=true;
     }else{
       clearTripView();
@@ -330,8 +343,9 @@ const travelers=configureTravelers(async({tripId,revision},change)=>{
 },renderSchedule);
 const expenses=configureExpenses({read:tripId=>api('get_trip_expenses',{tripId,currencyAware:true}),mutate:api});
 const members=configureMembers($('trip-members'),api);
-const diningComparison=configureDiningComparison($('dining-research'),{api,mutate,reload:loadPlan,message});
-const stayComparison=configureStayComparison($('stay-research'),{api,mutate,reload:loadPlan,message});
+const comparisonOptions={api,mutate,reload:loadPlan,message,report:chrome.reportComparison};
+const diningComparison=configureDiningComparison($('dining-research'),comparisonOptions);
+const stayComparison=configureStayComparison($('stay-research'),comparisonOptions);
 const tripLifecycle=configureTripLifecycle(mutate,async(action,id)=>{
   clearTripView();const url=new URL(location.href);url.searchParams.delete('trip');history.replaceState(null,'',url);
   if(action==='archive'||action==='restore')tripStatus='active';$<HTMLSelectElement>('trip-filter').value=tripStatus;

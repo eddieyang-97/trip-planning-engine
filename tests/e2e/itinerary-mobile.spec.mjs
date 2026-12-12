@@ -234,3 +234,84 @@ test('switching to Map on a phone brings the map or empty state below the naviga
   await page.locator('#view-map').click();await expect(page.locator('#view-map')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('.map-filter[data-category=dining]')).toBeVisible();
 });
+
+test('desktop archive fallback keeps only active choices, flight links and the original plan',async({page,app})=>{
+  await page.setViewportSize({width:1280,height:900});
+  const {call,tripId,stays,dining}=await seedResearchTrip(app);
+  const stay=await call('create_stay_decision',{tripId,title:'Another stay',criteria:{...stayCriteria(2),checkIn:'2027-01-01',checkOut:'2027-01-02'}});
+  const meal=await call('create_dining_decision',{tripId,title:'Another meal',criteria:{...diningCriteria(2),date:'2027-01-01'}});
+  const before=await call('get_itinerary',{tripId}),flight=before.research.decisions[0];
+  await openTrip(page,app,tripId,app.ownerToken,`&flight=${flight.id}`);
+  const summary=page.locator('#research-summary');
+  for(const [kind,id] of [['stay',stays.decisionId],['dining',dining.decisionId]]){
+    await page.locator(`#${kind}-research > details > summary`).click();
+    await page.locator(`#${kind}-decision-choice`).selectOption(id);
+    await expect(page.locator(`#${kind}-research article`)).toBeVisible();
+    await expect.poll(()=>new URL(page.url()).searchParams.get(kind)).toBe(id);
+    await call('archive_decision',{decisionId:id,expectedRevision:2});
+  }
+  await page.getByRole('button',{name:'Refresh dining'}).click();
+  for(const [kind,id] of [['stay',stay.decisionId],['dining',meal.decisionId]]){
+    const chooser=page.locator(`#${kind}-decision-choice`);
+    await expect(chooser).toHaveValue(id);
+    await expect(chooser.locator('option')).toHaveCount(1);
+    await expect(page.locator(`#${kind}-research article`)).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.get(kind)).toBe(id);
+  }
+  await expect(summary).toHaveText('Flights · Stays · Dining');
+  expect(new URL(page.url()).searchParams.get('flight')).toBe(flight.id);
+  await page.locator('.research-search-details > summary').click();
+  await page.getByRole('button',{name:'Archive decision'}).click();
+  await expect(summary).toHaveText('Stays · Dining');
+  await expect(page.locator('#refresh')).toBeEnabled();
+  expect(new URL(page.url()).searchParams.has('flight')).toBe(false);
+  await call('archive_decision',{decisionId:stay.decisionId,expectedRevision:1});
+  await page.locator('#refresh').click();
+  await expect(summary).toHaveText('Dining');
+  await expect(page.locator('#stay-research')).toBeHidden();
+  await call('archive_decision',{decisionId:meal.decisionId,expectedRevision:1});
+  // The browser reloads the current active URL, not a newly followed link.
+  await page.reload();
+  await page.getByLabel('Local development token').fill(app.ownerToken);
+  await page.getByRole('button',{name:'Open local trips',exact:true}).click();
+  await expect(page.locator('#refresh')).toBeEnabled();
+  await expect(page.locator('#research-panel')).toBeHidden();
+  expect(new URL(page.url()).searchParams.has('dining')).toBe(false);
+  await openDisclosure(page,'trip-actions');
+  await page.getByRole('button',{name:'Show research'}).click();
+  await page.getByText('Archived research (5)',{exact:true}).click();
+  await page.locator('#research .research-decision').filter({hasText:'Weekend dinner choices'}).getByRole('button',{name:'Restore decision'}).click();
+  await expect(summary).toHaveText('Dining');
+  await expect(page.locator('#dining-decision-choice')).toHaveValue(dining.decisionId);
+  const after=await call('get_itinerary',{tripId});
+  expect(after.revision).toBe(before.revision);
+  expect(after.items).toEqual(before.items);
+  expect(after.history).toEqual(before.history);
+  expect(after.research.archivedCount).toBe(4);
+});
+
+test('archived dining link is owner-only and clears on trip switch',async({page,app})=>{
+  const {call,tripId,dining}=await seedResearchTrip(app);
+  await call('archive_decision',{decisionId:dining.decisionId,expectedRevision:2});
+  const query=`&dining=${dining.decisionId}`;
+  await openTrip(page,app,tripId,app.ownerToken,query);
+  await expect(page.locator('#dining-research article')).toBeVisible();
+  await expect(page.locator('#dining-research')).toContainText('Archived — restore');
+  await expect(page.locator('#dining-research option')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Add dining option'})).toBeDisabled();
+  await expect(page.locator('#research-summary')).toHaveText('Flights · Stays');
+  await openDisclosure(page,'trip-switcher');
+  await page.locator('#trip-list').getByRole('button',{name:/^Sharing browser fixture/}).click();
+  await expect(page.locator('#trip-title')).toHaveText('Sharing browser fixture — fictional');
+  await expect(page.locator('#refresh')).toBeEnabled();
+  await expect(page.locator('#research-panel')).not.toHaveAttribute('open');
+  await expect(page.locator('body')).not.toContainText('Weekend dinner choices');
+  expect(new URL(page.url()).searchParams.has('dining')).toBe(false);
+  const privateRequests=[];
+  page.on('request',request=>{if(request.url().endsWith('/get_dining_decision'))privateRequests.push(request.url());});
+  await openTrip(page,app,tripId,app.viewerToken,query);
+  await expect(page.locator('#research-panel')).toBeHidden();
+  await expect(page.locator('#toggle-research')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText('Weekend dinner choices');
+  expect(privateRequests).toEqual([]);
+});

@@ -168,11 +168,14 @@ export interface ResearchLifecycle {
 }
 export function renderResearch(target:HTMLElement,research:ItineraryResearch|undefined,onDraft:(item:ItineraryItem)=>void,expanded=true,lifecycle?:ResearchLifecycle) {
   target.replaceChildren();target.hidden=!research?.decisions.length&&!research?.archivedCount;if(target.hidden)return;
-  const disclosure=el('details'),summary=el('summary','','research-heading');disclosure.open=expanded;
-  summary.append(el('span','FROM YOUR SAVED RESEARCH','eyebrow'),el('span',research?.decisions.length?'Flight options, ready to review':'Archived research','research-title'));
-  disclosure.append(summary,el('p','Saved options · Fares and availability unverified · All times local','muted'));
-  for(const decision of research!.decisions)disclosure.append(decisionView(decision,onDraft,lifecycle));
-  if(research!.truncatedDecisions)disclosure.append(el('p','Showing the first five decisions by title. Use your assistant for the remaining saved research.','muted'));
+  if(research?.decisions.length){
+    const disclosure=el('details'),summary=el('summary','','research-heading');disclosure.open=expanded;
+    summary.append(el('span','FROM YOUR SAVED RESEARCH','eyebrow'),el('span','Flight options, ready to review','research-title'));
+    disclosure.append(summary,el('p','Saved options · Fares and availability unverified · All times local','muted'));
+    for(const decision of research.decisions)disclosure.append(decisionView(decision,onDraft,lifecycle));
+    if(research.truncatedDecisions)disclosure.append(el('p','Showing the first five decisions by title. Use your assistant for the remaining saved research.','muted'));
+    target.append(disclosure);
+  }
   if(lifecycle&&research?.archivedCount){
     const archived=el('details'),heading=el('summary',`Archived research (${research.archivedCount})`),content=el('div');
     archived.append(heading,content);let loaded=false;
@@ -186,7 +189,6 @@ export function renderResearch(target:HTMLElement,research:ItineraryResearch|und
         if(!page.decisions.length)content.append(el('p','No archived decisions.'));
       }catch(error){loaded=false;content.textContent='Unable to load archived research. Close and reopen to retry.';lifecycle.error(error);}
     };
-    archived.ontoggle=()=>{if(archived.open&&!loaded){loaded=true;void load(0);}};disclosure.append(archived);
+    archived.ontoggle=()=>{if(archived.open&&!loaded){loaded=true;void load(0);}};target.append(archived);
   }
-  target.append(disclosure);
 }
