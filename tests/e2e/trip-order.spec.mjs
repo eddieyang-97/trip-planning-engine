@@ -71,3 +71,67 @@ for (const mobile of [false, true]) {
     }
   });
 }
+
+test('trip discovery restarts after an archive shifts the 50-trip page boundary', async ({page, context, app}) => {
+  await context.route('**/*', route => new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
+  const before = await app.core.callFromWeb('get_itinerary',{tripId:app.tripId},app.owner);
+  const ids = Array.from({length:51}, () => randomUUID());
+  await app.db.query(`insert into trips(id,owner_id,payload,created_at)
+    select id,$2,$3::jsonb || jsonb_build_object('name','Fixture trip ' || n),now()+n*interval '1 second'
+    from unnest($1::uuid[]) with ordinality as fixtures(id,n)`,[ids,app.owner,JSON.stringify(before.trip.payload)]);
+
+  const pages = [];
+  await page.route('**/itinerary-api/list_trips', async route => {
+    const {offset} = route.request().postDataJSON();
+    const response = await route.fetch();
+    const {orderRevision,pageToken} = await response.json();
+    pages.push({offset,orderRevision,pageToken});
+    if (pages.length === 1) await app.call('archive_trip',{tripId:ids[0],expectedRevision:1});
+    await route.fulfill({response});
+  });
+  await page.goto(`${app.origin}/itinerary?trip=${app.tripId}`);
+  await page.locator('#local-token').fill(app.ownerToken);
+  await page.locator('#local-login button').click();
+  await expect(page.locator('#trip-title')).toHaveText('Sharing browser fixture — fictional');
+  await expect.poll(() => page.locator('.trip-list-entry').evaluateAll(entries => entries.map(entry => entry.dataset.tripId)))
+    .toEqual([app.tripId,...ids.slice(1)]);
+  expect(pages.map(page => page.offset)).toEqual([0,50,0,50]);
+  expect(pages.map(page => page.orderRevision)).toEqual([0,0,0,0]);
+  expect(pages[0].pageToken).not.toEqual(pages[1].pageToken);
+  expect(pages.slice(1).map(page => page.pageToken)).toEqual(Array(3).fill(pages[1].pageToken));
+});
+
+test('an open trip page keeps loading filters after the backend drops ordering metadata', async ({page, context, app}) => {
+  await context.route('**/*', route => new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
+  const fixture = {destination:'Fictional city',startDate:'2027-02-01',endDate:'2027-02-03',adults:2};
+  await app.call('create_trip',{...fixture,name:'Second active fixture'});
+  const {tripId:archived} = await app.call('create_trip',{...fixture,name:'Archived fixture'});
+  await app.call('archive_trip',{tripId:archived,expectedRevision:1});
+  const second = await app.core.callFromWeb('list_trips',{},app.owner);
+  await app.call('move_trip',{movedTripId:second.trips[1].id,anchorTripId:app.tripId,placement:'before',expectedOrderRevision:0});
+
+  await page.goto(`${app.origin}/itinerary?trip=${app.tripId}`);
+  await page.locator('#local-token').fill(app.ownerToken);
+  await page.locator('#local-login button').click();
+  await expect(page.locator('#trip-title')).toHaveText('Sharing browser fixture — fictional');
+  await expect(page.locator('.trip-grip')).toHaveCount(2);
+  await openDisclosure(page,'trip-switcher');
+
+  let legacy = true;
+  await page.route('**/itinerary-api/list_trips', async route => {
+    const response = await route.fetch();
+    const {trips} = await response.json();
+    // Simulate the response shapes of a rolled-back backend and invalid metadata.
+    await route.fulfill({response,json:legacy?{trips}:{trips,orderRevision:-1}});
+  });
+  await page.locator('#trip-filter').selectOption('archived');
+  await expect(page.locator('#trip-title')).toHaveText('Archived fixture');
+  await expect(page.locator('.trip-list-entry')).toHaveCount(1);
+  await expect(page.locator('.trip-choice')).toContainText('Archived fixture');
+
+  legacy = false;
+  await page.locator('#trip-filter').selectOption('active');
+  await expect(page.locator('.trip-list-entry')).toHaveCount(2);
+  await expect(page.locator('.trip-choice').first()).toContainText('Second active fixture');
+  await expect(page.locator('.trip-grip')).toHaveCount(0);
+});

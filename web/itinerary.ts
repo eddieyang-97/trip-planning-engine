@@ -168,31 +168,34 @@ async function mutate(operation:string,args:Record<string,unknown>){
 }
 async function loadTripChoices(){
   const generation=accountBoundary.generation,status=tripStatus;
-  // A move between pages can shift offsets. Restart once against the new order.
+  // Changes to order or visibility can shift offsets. Restart once with fresh pages.
   for(let attempt=0;attempt<2;attempt++){
     const collected:Trip[]=[];
-    let revision:number|undefined;
+    let revision:number|null=null,pageToken:string|null=null;
     for(let offset=0;;offset+=50){
-      const page:{trips:Trip[];orderRevision:number}=await api('list_trips',{status,limit:50,offset});accountBoundary.check(generation);
-      if(revision!==undefined&&revision!==page.orderRevision)break;
-      revision=page.orderRevision;
+      const page:{trips:Trip[];orderRevision?:unknown;pageToken?:unknown}=await api('list_trips',{status,limit:50,offset});accountBoundary.check(generation);
+      const nextRevision=typeof page.orderRevision==='number'&&Number.isSafeInteger(page.orderRevision)&&page.orderRevision>=0?page.orderRevision:null;
+      const nextToken=typeof page.pageToken==='string'?page.pageToken:null;
+      if(offset>0&&(pageToken!==nextToken||revision!==nextRevision))break;
+      revision=nextRevision;pageToken=nextToken;
       collected.push(...page.trips);
       if(page.trips.length<50){
-        if(status===tripStatus&&(tripOrderRevision===null||revision>=tripOrderRevision)){
+        // An older backend still lists trips. Its response clears reorder capability.
+        if(status===tripStatus&&(revision===null||tripOrderRevision===null||revision>=tripOrderRevision)){
           trips=collected;tripOrderRevision=revision;
         }
         return;
       }
     }
   }
-  throw temporaryReadError('Your trip order is changing. Refresh to load the current list.');
+  throw temporaryReadError('Your trip list is changing. Refresh to load the current list.');
 }
 const tripList=configureTripList($('trip-list'),showPlan,(id,anchor,placement)=>void reorderTrip(id,anchor,placement));
 function renderTripChoices(focusId?:string){
   chrome.update({tripId:plan?.trip.id??null,tripCount:trips.length,status:tripStatus,researchAllowed:!$('add-research').hidden,activeFlights:!!plan?.research?.decisions.length,switching:!demo&&!anonymousView});
   tripList.render(trips.map(t=>({id:t.id,name:t.payload.name,
     summary:`${t.payload.destination} · ${date(t.payload.startDate)}${t.archived_at?' · Archived':''}${t.role==='viewer'?' · Shared, view only':t.role==='editor'?' · Shared, can edit':''}`})),
-    plan?.trip.id,!demo&&!anonymousView,orderingTrips||tripOrderRevision===null,focusId);
+    plan?.trip.id,!demo&&!anonymousView&&tripOrderRevision!==null,orderingTrips,focusId);
 }
 async function reorderTrip(movedTripId:string,anchorTripId:string,placement:'before'|'after'){
   if(loading||listing||orderingTrips||tripOrderRevision===null)return;

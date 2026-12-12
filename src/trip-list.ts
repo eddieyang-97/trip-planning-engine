@@ -24,13 +24,18 @@ const personalPositions = `left join trip_list_positions p on p.user_id=$1 and p
 const tripOrder = `order by p.position nulls last, t.created_at, t.id`;
 
 export async function listTrips(tx: Queryable, userId: string, args: z.infer<typeof tripListSchemas.list_trips>) {
-  const preference = (await tx.query('select revision from trip_list_preferences where user_id=$1', [userId])).rows[0];
+  const filtered = `${visibleTrips} ${personalPositions} where ${visibleToAccount}
+    and ($2='all' or ($2='archived' and t.archived_at is not null) or ($2='active' and t.archived_at is null))`;
+  // Both reads use Core's repeatable-read transaction. The token tracks the
+  // full ordered ID set, including visibility changes outside this page.
+  const {orderRevision, pageToken} = (await tx.query<{orderRevision: number; pageToken: string}>(`select
+      coalesce((select revision from trip_list_preferences where user_id=$1),0) as "orderRevision",
+      encode(sha256(convert_to(coalesce(string_agg(t.id::text, ',' ${tripOrder}),''),'UTF8')),'hex') as "pageToken"
+    ${filtered}`, [userId, args.status])).rows[0]!;
   const trips = (await tx.query(`select t.id,t.payload,t.created_at,t.itinerary_revision,t.archived_at,t.lifecycle_revision,
       case when t.owner_id=$1 then 'owner' else m.role end as role
-    ${visibleTrips} ${personalPositions} where ${visibleToAccount}
-    and ($4='all' or ($4='archived' and t.archived_at is not null) or ($4='active' and t.archived_at is null))
-    ${tripOrder} limit $2 offset $3`, [userId, args.limit, args.offset, args.status])).rows;
-  return {trips, orderRevision: preference?.revision ?? 0};
+    ${filtered} ${tripOrder} limit $3 offset $4`, [userId, args.status, args.limit, args.offset])).rows;
+  return {trips, orderRevision, pageToken};
 }
 
 export async function moveTrip(tx: Queryable, userId: string, args: z.infer<typeof tripListSchemas.move_trip>) {

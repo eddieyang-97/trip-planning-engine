@@ -38,9 +38,10 @@ export async function runOneLiveJob(db:Database,provider:LiveFlightProvider,save
   if(signal?.aborted)return false;
   await db.transaction(async tx=>{
     await tx.query('select pg_advisory_xact_lock(781349, 2)');
-    // Root-before-child order also applies to recovery and deletion.
-    const expired=(await tx.query(`select id,decision_id from search_runs where provider='serpapi' and
-      ((status='running' and lease_until<now()) or (status='queued' and created_at<now()-interval '1 hour')) order by decision_id,id`)).rows;
+    // Lock trips in ID order, as account trip reordering does, then lock each run.
+    const expired=(await tx.query(`select r.id,r.decision_id from search_runs r join decisions d on d.id=r.decision_id
+      where r.provider='serpapi' and ((r.status='running' and r.lease_until<now())
+        or (r.status='queued' and r.created_at<now()-interval '1 hour')) order by d.trip_id,r.decision_id,r.id`)).rows;
     for(const candidate of expired){
       const trip=await lockDecisionTrip(tx,candidate.decision_id);if(!trip)continue;
       const row=(await tx.query(`select status from search_runs where id=$1 and
