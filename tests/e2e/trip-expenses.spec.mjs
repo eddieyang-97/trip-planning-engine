@@ -1,6 +1,123 @@
 import {test,expect} from './fixture.mjs';
 import {openDisclosure} from './navigation.mjs';
 
+test('organizer records a partial repayment from a suggestion and members see the outstanding balances',async({page,context,app})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort('blockedbyclient'));
+  const {tripId}=app;
+  const travelers=[];
+  for(const [index,name] of ['Alex','Casey','Drew'].entries()){
+    const {travelerId}=await app.call('manage_trip_traveler',{tripId,expectedRevision:2+index,change:{action:'add',name}});
+    travelers.push(travelerId);
+  }
+  const [alex,casey,drew]=travelers;
+  const {token}=await app.call('create_itinerary_view_link',{tripId,label:'Fictional public view'});
+  const read=()=>app.core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},app.owner);
+  const openExpenses=async(target,token)=>{
+    await target.goto(`${app.origin}/itinerary?trip=${tripId}`);
+    await target.getByLabel('Local development token').fill(token);
+    await target.getByRole('button',{name:'Open local trips',exact:true}).click();
+    await expect(target.locator('#trip-title')).toBeVisible();
+    await openDisclosure(target,'plan-more');
+    await target.getByRole('button',{name:'Expenses',exact:true}).click();
+  };
+  await openExpenses(page,app.ownerToken);
+  await expect(page.locator('#repayment-list')).toContainText('No repayments recorded yet.');
+  await expect(page.locator('#repayment-add')).toBeVisible();
+  await app.call('save_trip_expense',{tripId,expectedRevision:0,expense:{
+    title:'Fictional ski lodge',paidOn:'2027-01-01',payerId:alex,currency:'GBP',amountMinor:150000,travelerIds:travelers,
+  }});
+  await page.locator('#expenses-refresh').click();
+  await page.getByRole('button',{name:'Record repayment: Casey pays Alex · £500.00'}).click();
+  await expect(page.getByLabel('Sent by')).toHaveValue(casey);
+  await expect(page.getByLabel('Received by')).toHaveValue(alex);
+  const amount=page.getByLabel('Amount',{exact:true});
+  await expect(amount).toHaveValue('500.00');
+  await amount.fill('200');
+  await page.getByLabel('Date paid').fill('2027-01-02');
+  await page.getByLabel('Note (optional)').fill('Fixture transfer only');
+  const preview=page.locator('#expense-preview');
+  await expect(preview).toContainText('Casey · GBP · Owes £300.00');
+  await expect(preview).toContainText('Alex · GBP · Gets back £800.00');
+
+  let original;
+  await page.route('**/itinerary-api/save_trip_repayment',async route=>{
+    original=route.request().postDataJSON();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort('failed');
+  },{times:1});
+  await page.getByRole('button',{name:'Save repayment',exact:true}).click();
+  await expect(page.locator('#expense-recovery')).toBeVisible();
+  const retry=page.waitForRequest(request=>request.url().endsWith('/itinerary-api/save_trip_repayment'));
+  await page.getByRole('button',{name:'Retry original save',exact:true}).click();
+  expect((await retry).postDataJSON()).toEqual(original);
+  await expect(page.locator('#repayment-list')).toContainText('Casey paid Alex · £200.00');
+  await expect(page.locator('#expense-balances')).toContainText('Total expenses · £1,500.00');
+  expect((await read()).repaymentHistory).toEqual([expect.objectContaining({action:'recorded',amountMinor:20000})]);
+
+  const member=await context.newPage();
+  await openExpenses(member,app.viewerToken);
+  await expect(member.locator('#expense-balances')).toContainText('Casey · Owes £300.00');
+  await expect(member.locator('#expense-suggestions')).toContainText('Casey pays Alex · £300.00');
+  await member.locator('#repayment-list summary').click();
+  await expect(member.locator('#repayment-list')).toContainText('Fixture transfer only');
+  await expect(member.locator('#repayment-list button,#expense-suggestions button')).toHaveCount(0);
+  await expect(member.locator('#repayment-add')).toBeHidden();
+  await expect(member.locator('#repayment-history')).toBeHidden();
+  for(const operation of ['get_trip_expenses','save_trip_repayment','void_trip_repayment']){
+    const response=await context.request.post(`${app.origin}/itinerary-api/${operation}`,{headers:{Origin:app.origin},data:{tripId}});
+    expect(response.status()).toBe(401);
+  }
+  const anonymous=await context.newPage();
+  await anonymous.goto(`${app.origin}/itinerary#view=${token}`);
+  await expect(anonymous.locator('#shared-view-banner')).toBeVisible();
+  await expect(anonymous.getByText('Fixture transfer only',{exact:true})).toHaveCount(0);
+  await expect(anonymous.getByRole('button',{name:'Expenses',exact:true})).toHaveCount(0);
+
+  await page.setViewportSize({width:1280,height:900});
+  await page.getByRole('button',{name:'Correct repayment: Casey paid Alex · £200.00'}).click();
+  await amount.fill('600');
+  await expect(preview).toContainText('Casey · GBP · Gets back £100.00');
+  await expect(preview).toContainText('opposite direction');
+  const repayment=(await read()).repayments[0];
+  await app.call('save_trip_repayment',{tripId,expectedRevision:2,repaymentId:repayment.id,repayment:{
+    fromTravelerId:casey,toTravelerId:alex,paidOn:'2027-01-02',amountMinor:25000,currency:'GBP',note:'Fixture correction from another session',
+  }});
+  await page.getByRole('button',{name:'Save repayment',exact:true}).click();
+  await expect(page.locator('#expenses-error')).toContainText('Expenses changed');
+  await page.locator('#expenses-refresh').click();
+  await expect(page.locator('#expense-review')).toContainText('Casey paid Alex · £250.00');
+  await expect(amount).toHaveValue('600');
+  await page.getByRole('button',{name:'Keep my draft',exact:true}).click();
+  await page.getByRole('button',{name:'Save repayment',exact:true}).click();
+  await expect(page.locator('#expense-balances')).toContainText('Casey · Gets back £100.00');
+  await expect(page.locator('#expense-balances')).toContainText('Drew · Owes £500.00');
+  await expect(page.locator('#expense-suggestions')).toContainText('Drew pays Casey · £100.00');
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Void repayment: Casey paid Alex · £600.00'}).click();
+  await expect(page.locator('#repayment-list')).toContainText('No repayments recorded yet.');
+  await expect(page.locator('#expense-balances')).toContainText('Casey · Owes £500.00');
+  await page.locator('#repayment-history > summary').click();
+  await expect(page.locator('#repayment-history')).toContainText('Voided · Casey paid Alex · £600.00');
+  await expect(page.locator('#repayment-history')).toContainText('Recorded · Casey paid Alex · £200.00');
+  expect((await read()).repaymentHistory.map(row=>row.action)).toEqual(['voided','corrected','corrected','recorded']);
+
+  await page.getByRole('button',{name:'Record repayment',exact:true}).click();
+  await page.getByLabel('Sent by').selectOption(drew);
+  await page.getByLabel('Received by').selectOption(drew);
+  await page.getByLabel('Date paid').fill('2027-01-02');
+  await amount.fill('1');
+  await page.getByRole('button',{name:'Save repayment',exact:true}).click();
+  await expect(page.locator('#expenses-error')).toContainText('Choose different travelers');
+  expect((await read()).repayments).toEqual([]);
+  await page.getByLabel('Received by').selectOption(casey);
+  await page.locator('#expense-currency').selectOption('KWD');
+  await amount.fill('0.001');
+  await page.getByRole('button',{name:'Save repayment',exact:true}).click();
+  await expect(page.locator('#repayment-list')).toContainText('Drew paid Casey · KWD 0.001');
+  await expect(page.locator('#expense-balances')).toContainText('Casey · Owes £500.00');
+  expect((await read()).repayments).toEqual([expect.objectContaining({fromTravelerId:drew,toTravelerId:casey,currency:'KWD',amountMinor:1})]);
+});
+
 test('the itinerary loads when an older HTML page receives the newer expense script',async({page,context,app})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort('blockedbyclient'));
   await page.route(url=>url.pathname==='/itinerary',async route=>{
@@ -153,7 +270,7 @@ test('owner records a comma-decimal expense and a member sees separate suggested
   await expect(page.locator('#expense-preview li').first()).toContainText('EUR 10.01');
   await page.getByRole('button',{name:'Save expense',exact:true}).click();
   const suggestions=page.locator('#expense-suggestions');
-  await expect(suggestions.getByRole('listitem')).toHaveText(['Alex pays Casey · EUR 10.01','Casey pays Alex · £10.00']);
+  await expect(suggestions.locator('li > span')).toHaveText(['Alex pays Casey · EUR 10.01','Casey pays Alex · £10.00']);
   const persisted=await app.core.callFromWeb('get_trip_expenses',{tripId,currencyAware:true},app.owner);
   expect(persisted.expenses.find(expense=>expense.currency==='EUR')).toMatchObject({amountMinor:2002});
   await page.screenshot({path:testInfo.outputPath('expense-currencies-desktop.png')});
@@ -180,7 +297,7 @@ test('owner records a comma-decimal expense and a member sees separate suggested
   await expect(page.locator('#expenses-error')).toContainText('Enter a positive JPY amount as a whole number');
   await amount.fill('2000');
   await save.click();
-  await expect(suggestions.getByRole('listitem')).toHaveText(['Casey pays Alex · £10.00','Alex pays Casey · JPY 1,000']);
+  await expect(suggestions.locator('li > span')).toHaveText(['Casey pays Alex · £10.00','Alex pays Casey · JPY 1,000']);
   await page.getByText('Recent expense history').click();
   await expect(page.locator('#expense-history-list')).toContainText('Recorded · Fictional dinner · EUR 20.02');
   await expect(page.locator('#expense-history-list')).toContainText('Corrected · Fictional dinner · JPY 2,000');

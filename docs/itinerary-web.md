@@ -46,9 +46,11 @@ Travelers are separate from login accounts and sharing. Duplicate names are show
 
 Open **Expenses** under **More** on a phone. Owners enter the currency and amount actually paid, pick the payer, and choose who shares the cost. GBP is the default. Omit thousands separators. For three decimal places, follow the decimal separator shown in the form. For one or two decimal places, use a dot or comma. The form previews each share before saving. Equal splits allocate leftover minor units by stable traveler ID, so the shares always add up to the amount paid.
 
-Balances and suggested repayments are calculated separately for each currency. The ledger uses recorded expenses and performs no exchange-rate conversion. Suggested repayments show who could pay whom, the amount and currency. Make and track repayments outside Trip Planner.
+**Suggested repayments** show who could pay whom based on current balances. After a transfer happens outside the app, use **Record** on a suggestion to prefill the travelers, currency and amount. Edit the amount for a partial repayment, enter the date and optionally add a note. Use **Record repayment** to enter any transfer between two distinct trip travelers, including archived travelers who still have balances.
 
-Signed-in trip members can see current expenses, balances and suggestions. Owners can correct or void an entry and review recent changes, including earlier amounts, currencies and shares. This uses a separate ledger revision. Expense data is private to signed-in trip members on the web, with history restricted to owners. See the original [GBP delivery](https://github.com/eddieyang-97/trip-planning-engine/issues/72).
+The form previews how the transfer changes each traveler's outstanding balance. A repayment larger than the amount owed can leave a balance in the opposite direction. Saving the transfer updates balances and suggestions in its own currency and preserves the original expense totals and shares. Recorded repayments reflect the organizer's report of a transfer made outside the app.
+
+Signed-in trip members can see current expenses, recorded repayments and their notes, outstanding balances, and suggestions. Owners can correct or void an entry and view the most recent 30 events of each kind. The shared ledger revision protects both types of change. [Issue #97](https://github.com/eddieyang-97/trip-planning-engine/issues/97) tracks hosted verification for repayments.
 
 If a save or void loses its response, **Retry original save** or **Retry original void** checks that same request. **Discard retry and refresh** clears the pending request and any unsaved draft and reloads the ledger so you can check what was saved.
 

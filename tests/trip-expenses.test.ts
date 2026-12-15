@@ -4,12 +4,13 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import pg from 'pg';
 import {z} from 'zod';
+import {calendarFile,type CalendarPlan} from '../src/calendar-export.js';
 import {Core,type ToolName} from '../src/core.js';
 import {embedded,migrate,pooledDatabase,type Database} from '../src/database.js';
 import {DomainError} from '../src/domain.js';
 import {equalShares,parseExpenseAmount,suggestSettlements} from '../src/expense-split.js';
 import {readItineraryViewLink} from '../src/itinerary-view-links.js';
-import type {ExpenseLedger} from '../src/trip-expenses.js';
+import type {ExpenseLedger,RepaymentLedger} from '../src/trip-expenses.js';
 
 const denied=(code:string)=>(error:unknown)=>error instanceof DomainError&&error.code===code;
 const trip={name:'Fictional forest weekend',destination:'Fictional village',startDate:'2027-01-08',endDate:'2027-01-11',adults:10};
@@ -187,7 +188,157 @@ test('existing GBP journal survives migration and mixed-currency expenses reconc
   }finally{await db.close();}
 });
 
-test('pooled PostgreSQL commits only one competing expense write at the same ledger revision',{skip:!process.env.TEST_POSTGRES_URL,timeout:30000},async()=>{
+test('migration 020 preserves existing expense rows, their balances and the next ledger revision',async()=>{
+  const db=await embedded();
+  try{
+    await migrate(db);
+    const {core,tripId,travelers,owner,write,read}=await setup(db,2);
+    await db.execute('alter table trip_expense_events drop column entry_type; delete from app_schema_migrations where version=20');
+    const [payer,debtor]=travelers;
+    const detail={title:'Fictional tickets',paidOn:'2027-01-08',payerId:payer,shares:equalShares(2000,travelers)};
+    const expenseId=randomUUID();
+    await db.query(`insert into trip_expense_events(trip_id,revision,expense_id,actor_id,action,currency,amount_minor,detail)
+      values($1,1,$2,$3,'recorded','GBP',2000,$4)`,[tripId,expenseId,owner,JSON.stringify(detail)]);
+    const before=(await db.query('select * from trip_expense_events')).rows[0];
+    await migrate(db);
+    assert.deepEqual((await db.query('select * from trip_expense_events')).rows,[{...before,entry_type:'expense'}]);
+    const ledger=await read();
+    assert.deepEqual(ledger.expenses,[{...detail,id:expenseId,currency:'GBP',amountMinor:2000,revision:1}]);
+    assert.deepEqual(ledger.currencySummaries[0]!.suggestions,[{fromTravelerId:debtor,toTravelerId:payer,amountMinor:1000}]);
+    const saved=await write('save_trip_repayment',{tripId,expectedRevision:1,
+      repayment:{fromTravelerId:debtor,toTravelerId:payer,amountMinor:1000,currency:'GBP',paidOn:detail.paidOn}});
+    const updated=await core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},owner) as RepaymentLedger;
+    assert.equal(saved.revision,2);
+    assert.deepEqual(updated.expenses,ledger.expenses);
+    assert.deepEqual(updated.currencySummaries[0]!.suggestions,[]);
+  }finally{await db.close();}
+});
+
+test('repayments reconcile a fictional nine-traveler ski trip and preserve expenses, identity and access',async()=>{
+  const db=await embedded();
+  try{
+    await migrate(db);
+    const {core,owner,write,tripId,travelers}=await setup(db,9);
+    const [payer,full,partial,other]=travelers as [string,string,string,string,...string[]];
+    const read=(user=owner)=>core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},user) as Promise<RepaymentLedger>;
+    const paidOn='2027-01-08',note='Fixture transfer note';
+    const expense={title:'Fictional ski lodge',paidOn,payerId:payer,currency:'GBP',amountMinor:450000,travelerIds:travelers};
+    const {expenseId}=await write('save_trip_expense',{tripId,expectedRevision:0,expense});
+    const balance=(ledger:RepaymentLedger,id:string)=>ledger.currencySummaries.find(group=>group.currency==='GBP')!.balances
+      .find(row=>row.travelerId===id)!.balanceMinor;
+    const before=await read();
+    assert.equal(balance(before,payer),400000);
+    const repayment={paidOn,fromTravelerId:full,toTravelerId:payer,currency:'GBP',amountMinor:50000};
+    await write('save_trip_repayment',{tripId,expectedRevision:1,repayment});
+    const partialArgs={tripId,expectedRevision:2,idempotencyKey:randomUUID(),repayment:{...repayment,fromTravelerId:partial,amountMinor:20000,note}};
+    const saved=await write('save_trip_repayment',partialArgs);
+    const reconciled=await read();
+    assert.deepEqual([full,partial,payer].map(id=>balance(reconciled,id)),[0,-30000,330000]);
+    assert.deepEqual(reconciled.expenses,before.expenses);
+    assert.equal(reconciled.expenses[0]!.amountMinor,450000);
+    assert.deepEqual(reconciled.expenses[0]!.shares.map(share=>share.amountMinor),Array(9).fill(50000));
+    assert.deepEqual(reconciled.currencySummaries[0]!.suggestions.find(row=>row.fromTravelerId===partial),
+      {fromTravelerId:partial,toTravelerId:payer,amountMinor:30000});
+    await assert.rejects(core.callFromWeb('get_trip_expenses',{tripId,currencyAware:true},owner),denied('VALIDATION_ERROR'));
+    for(const invalid of [{amountMinor:0},{amountMinor:-1},{amountMinor:1.1},{currency:'ZZZ'},{paidOn:'2027-02-30'},{toTravelerId:full.toUpperCase()}]){
+      await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:3,repayment:{...repayment,...invalid}}),z.ZodError);
+    }
+    const foreign=await setup(db,1);
+    await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:3,repayment:{...repayment,toTravelerId:foreign.travelers[0]}}),denied('VALIDATION_ERROR'));
+    await assert.rejects(write('save_trip_repayment',{tripId:foreign.tripId,expectedRevision:3,repayment}),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(write('void_trip_repayment',{tripId,expectedRevision:3,repaymentId:expenseId}),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(write('void_trip_expense',{tripId,expectedRevision:3,expenseId:saved.repaymentId}),denied('FORBIDDEN_OR_NOT_FOUND'));
+
+    for(const [index,currency] of ['CHF','JPY','KWD'].entries()){
+      await write('save_trip_repayment',{tripId,expectedRevision:3+index,repayment:{
+        ...repayment,fromTravelerId:partial,toTravelerId:other,currency,amountMinor:1,
+      }});
+    }
+    const mixed=await read();
+    assert.deepEqual(mixed.currencySummaries.find(group=>group.currency==='GBP'),reconciled.currencySummaries[0]);
+    for(const group of mixed.currencySummaries.filter(group=>group.currency!=='GBP')){
+      assert.deepEqual(group.suggestions,[{fromTravelerId:other,toTravelerId:partial,amountMinor:1}]);
+    }
+    assert.deepEqual(await write('save_trip_repayment',partialArgs),saved);
+    await assert.rejects(write('save_trip_repayment',{...partialArgs,repayment:{...partialArgs.repayment,amountMinor:20001}}),denied('IDEMPOTENCY_CONFLICT'));
+    assert.equal((await read()).repayments.length,5);
+
+    const member=randomUUID();
+    await assert.rejects(read(member),denied('FORBIDDEN_OR_NOT_FOUND'));
+    const invite=await write('create_itinerary_invite',{tripId,label:'Fictional trip member',role:'editor'});
+    await write('accept_itinerary_invite',{token:invite.token,displayName:'Fictional editor'},member);
+    assert.deepEqual((await read(member)).repayments,mixed.repayments);
+    assert.deepEqual((await read(member)).repaymentHistory,[]);
+    await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:6,repayment},member),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:6,repayment,repaymentId:saved.repaymentId},member),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(write('void_trip_repayment',{tripId,expectedRevision:6,repaymentId:saved.repaymentId},member),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(core.call('get_trip_expenses',{tripId,repaymentAware:true},{userId:owner,clientId:'fixture'}),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(core.call('save_trip_repayment',partialArgs,{userId:owner,clientId:'fixture'}),denied('FORBIDDEN_OR_NOT_FOUND'));
+    const link=await write('create_itinerary_view_link',{tripId,label:'Fictional public view'});
+    const shared=await readItineraryViewLink(db,{token:link.token});
+    const itinerary=await core.callFromWeb('get_itinerary',{tripId},owner);
+    const {itemId}=await write('add_itinerary_item',{tripId,expectedRevision:itinerary.revision,item:{
+      type:'activity',title:'Fictional ski lesson',startDate:paidOn,startTime:null,endDate:null,endTime:null,timeZone:null,endTimeZone:null,
+      location:'',url:null,mapLocations:[],notes:'',openQuestion:'',status:'tentative',bookingNote:'',
+    }});
+    const freshItinerary=await core.callFromWeb('get_itinerary',{tripId},owner);
+    for(const view of [shared,freshItinerary]){
+      for(const field of ['repayments','repaymentHistory','currencySummaries'])assert.ok(!Object.hasOwn(view,field));
+      assert.ok(!JSON.stringify(view).includes(note));
+    }
+    const exported=calendarFile(freshItinerary as CalendarPlan,[itemId]);
+    assert.match(exported,/SUMMARY:Fictional ski lesson/);
+    assert.ok(!exported.includes(note));
+
+    await write('manage_trip_traveler',{tripId,expectedRevision:freshItinerary.revision,change:{action:'rename',id:partial,name:'Renamed traveler'}});
+    await write('manage_trip_traveler',{tripId,expectedRevision:freshItinerary.revision+1,change:{action:'archive',id:partial}});
+    const correction={...partialArgs.repayment,amountMinor:60000,note:'Fixture corrected amount'};
+    await write('save_trip_repayment',{tripId,expectedRevision:6,repaymentId:saved.repaymentId,repayment:correction});
+    const overpaid=await read();
+    assert.equal(balance(overpaid,partial),10000);
+    assert.equal(balance(overpaid,payer),290000);
+    assert.equal(overpaid.travelers.find(person=>person.id===partial)?.name,'Renamed traveler');
+    assert.equal((await read(member)).travelers.find(person=>person.id===partial)?.name,'');
+    assert.deepEqual(overpaid.repaymentHistory.filter(event=>event.id===saved.repaymentId).map(event=>[event.action,event.fromTravelerId,event.amountMinor,event.note]),
+      [['corrected',partial,60000,correction.note],['recorded',partial,20000,note]]);
+
+    await write('save_trip_expense',{tripId,expectedRevision:7,expense:{...expense,title:'Later fictional expense',amountMinor:8000,
+      travelerIds:travelers.filter(id=>id!==partial)}});
+    assert.equal(balance(await read(),payer),297000);
+    await assert.rejects(write('void_trip_repayment',{tripId,expectedRevision:7,repaymentId:saved.repaymentId}),denied('REVISION_CONFLICT'));
+    const voidArgs={tripId,expectedRevision:8,repaymentId:saved.repaymentId,idempotencyKey:randomUUID()};
+    const voided=await write('void_trip_repayment',voidArgs);
+    assert.deepEqual(await write('void_trip_repayment',voidArgs),voided);
+    const final=await read();
+    assert.equal(final.revision,9);
+    assert.equal(balance(final,partial),-50000);
+    assert.equal(balance(final,payer),357000);
+    assert.equal(final.repayments.length,4);
+    assert.equal(final.repaymentHistory.length,7);
+    const history=final.repaymentHistory.filter(event=>event.id===saved.repaymentId);
+    assert.deepEqual(history.map(event=>[event.action,event.revision,event.amountMinor]),[['voided',9,60000],['corrected',7,60000],['recorded',3,20000]]);
+    const audits=(await db.query('select distinct actor_id from trip_expense_events where trip_id=$1 and entry_type=\'repayment\'',[tripId])).rows;
+    assert.deepEqual(audits,[{actor_id:owner}]);
+    for(const group of final.currencySummaries){
+      assert.equal(group.balances.reduce((sum,row)=>sum+row.balanceMinor,0),0);
+      const remaining=new Map(group.balances.map(row=>[row.travelerId,row.balanceMinor]));
+      for(const {fromTravelerId,toTravelerId,amountMinor} of group.suggestions){
+        remaining.set(fromTravelerId,remaining.get(fromTravelerId)!+amountMinor);
+        remaining.set(toTravelerId,remaining.get(toTravelerId)!-amountMinor);
+      }
+      assert.ok([...remaining.values()].every(amount=>amount===0));
+    }
+    assert.deepEqual((await read()).currencySummaries,final.currencySummaries);
+    await write('revoke_itinerary_access',{tripId,inviteId:invite.inviteId});
+    await assert.rejects(read(member),denied('FORBIDDEN_OR_NOT_FOUND'));
+    const deletion=await write('prepare_trip_action',{tripId,action:'delete'});
+    await write('delete_trip',{tripId,expectedRevision:deletion.expectedRevision,confirmationToken:deletion.confirmationToken,confirmationName:trip.name,confirmed:true});
+    assert.deepEqual((await db.query('select revision from trip_expense_events where trip_id=$1',[tripId])).rows,[]);
+    await assert.rejects(write('void_trip_repayment',voidArgs),denied('FORBIDDEN_OR_NOT_FOUND'));
+  }finally{await db.close();}
+});
+
+test('pooled PostgreSQL serializes competing expense and repayment writes on the shared revision',{skip:!process.env.TEST_POSTGRES_URL,timeout:30000},async()=>{
   const url=new URL(process.env.TEST_POSTGRES_URL!);
   assert.ok(['localhost','127.0.0.1','[::1]'].includes(url.hostname));assert.equal(url.search,'');
   const schema='test_'+randomUUID().replaceAll('-',''),admin=new pg.Pool({connectionString:url.href,max:1});
@@ -196,19 +347,35 @@ test('pooled PostgreSQL commits only one competing expense write at the same led
     await admin.query(`create schema ${schema}`);
     db=pooledDatabase(new pg.Pool({connectionString:url.href,max:4,options:`-c search_path=${schema}`,statement_timeout:10000}));
     // The account-linking migration owns a function in public and is tested separately.
-    for(const file of ['001_initial.sql','003_policy_notes.sql','004_itinerary.sql','005_live_search.sql','006_itinerary_sharing.sql','007_itinerary_editors.sql','008_itinerary_view_links.sql','009_itinerary_comments.sql','010_account_profiles.sql','011_trip_lifecycle.sql','012_decision_archive.sql','013_stay_comparison.sql','014_dining_comparison.sql','015_trip_travelers.sql','016_trip_expenses.sql','018_expense_currencies.sql']){
+    for(const file of ['001_initial.sql','003_policy_notes.sql','004_itinerary.sql','005_live_search.sql','006_itinerary_sharing.sql','007_itinerary_editors.sql','008_itinerary_view_links.sql','009_itinerary_comments.sql','010_account_profiles.sql','011_trip_lifecycle.sql','012_decision_archive.sql','013_stay_comparison.sql','014_dining_comparison.sql','015_trip_travelers.sql','016_trip_expenses.sql','018_expense_currencies.sql','020_trip_repayments.sql']){
       await db.execute(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
     }
-    const {tripId,travelers,write,read}=await setup(db,2);
+    const {tripId,travelers,write,core,owner}=await setup(db,2);
     const expense={title:'Fictional tickets',paidOn:'2027-01-08',payerId:travelers[0],amountMinor:101,currency:'EUR',travelerIds:travelers};
-    const results=await Promise.allSettled([101,102].map(amountMinor=>write('save_trip_expense',{tripId,expectedRevision:0,expense:{...expense,amountMinor}})));
+    const repayment={paidOn:expense.paidOn,fromTravelerId:travelers[1],toTravelerId:travelers[0],amountMinor:50,currency:'EUR'};
+    await write('save_trip_expense',{tripId,expectedRevision:0,expense});
+    const repaymentArgs={tripId,expectedRevision:1,repayment,idempotencyKey:randomUUID()};
+    const results=await Promise.allSettled([
+      write('save_trip_expense',{tripId,expectedRevision:1,expense:{...expense,amountMinor:102}}),
+      write('save_trip_repayment',repaymentArgs),
+    ]);
     assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
     assert.equal(results.filter(result=>result.status==='rejected'&&denied('REVISION_CONFLICT')(result.reason)).length,1);
+    const read=()=>core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},owner) as Promise<RepaymentLedger>;
     const stored=await read();
-    assert.equal(stored.revision,1);
-    assert.equal(stored.expenses.length,1);
-    assert.equal(stored.expenses[0]!.currency,'EUR');
-    assert.equal(stored.history.length,1);
-    assert.equal(stored.expenses[0]!.shares.reduce((sum,share)=>sum+share.amountMinor,0),stored.expenses[0]!.amountMinor);
+    assert.equal(stored.revision,2);
+    assert.equal(stored.expenses.length+stored.repayments.length,2);
+    assert.equal(stored.history.length+stored.repaymentHistory.length,2);
+    for(const entry of stored.expenses)assert.equal(entry.shares.reduce((sum,share)=>sum+share.amountMinor,0),entry.amountMinor);
+    if(results[1]?.status==='fulfilled'){
+      assert.deepEqual(await write('save_trip_repayment',repaymentArgs),results[1].value);
+    }else{
+      const retry={...repaymentArgs,expectedRevision:2};
+      const [first,second]=await Promise.all([write('save_trip_repayment',retry),write('save_trip_repayment',retry)]);
+      assert.deepEqual(first,second);
+    }
+    const after=await read();
+    assert.equal(after.repayments.length,1);
+    assert.equal(after.repaymentHistory.length,1);
   }finally{await db?.close();await admin.query(`drop schema if exists ${schema} cascade`);await admin.end();}
 });
