@@ -341,7 +341,7 @@ const travelers=configureTravelers(async({tripId,revision},change)=>{
   await mutate('manage_trip_traveler',{tripId,expectedRevision:revision,change});
   if(plan?.trip.id===tripId)await loadPlan(tripId);
 },renderSchedule);
-const expenses=configureExpenses({read:tripId=>api('get_trip_expenses',{tripId,currencyAware:true}),mutate:api});
+const expenses=configureExpenses({read:tripId=>api('get_trip_expenses',{tripId,repaymentAware:true}),mutate:api});
 const members=configureMembers($('trip-members'),api);
 const comparisonOptions={api,mutate,reload:loadPlan,message,report:chrome.reportComparison};
 const diningComparison=configureDiningComparison($('dining-research'),comparisonOptions);

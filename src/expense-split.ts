@@ -1,4 +1,7 @@
 export const maxExpenseMinor=100_000_000;
+export const maxActiveLedgerEntries=500;
+// One transfer can settle the full value of all active expenses in a currency.
+export const maxRepaymentMinor=maxExpenseMinor*maxActiveLedgerEntries;
 
 // Pin the ISO 4217 precision so browsers and servers interpret saved amounts identically.
 export const expenseCurrencies={
@@ -10,8 +13,8 @@ export const expenseCurrencies={
 export type ExpenseCurrency=keyof typeof expenseCurrencies;
 export const defaultExpenseCurrency='GBP' satisfies ExpenseCurrency;
 
-export function parseExpenseAmount(value:string,currency:ExpenseCurrency,decimalSeparator:'.'|','='.'){
-  const match=/^(\d{1,9})(?:([.,])(\d{1,3}))?$/.exec(value.trim());
+export function parseExpenseAmount(value:string,currency:ExpenseCurrency,decimalSeparator:'.'|','='.',maximumMinor=maxExpenseMinor){
+  const match=/^(\d{1,12})(?:([.,])(\d{1,3}))?$/.exec(value.trim());
   if(!match)return null;
   const [,whole,separator,fraction='']=match;
   const digits=expenseCurrencies[currency];
@@ -20,7 +23,7 @@ export function parseExpenseAmount(value:string,currency:ExpenseCurrency,decimal
   // A single thousands group can also look like a three-place fraction.
   if(fraction.length===3&&units>0&&units<1000&&separator!==decimalSeparator)return null;
   const amountMinor=units*10**digits+Number(fraction.padEnd(digits,'0'));
-  return amountMinor>0&&amountMinor<=maxExpenseMinor?amountMinor:null;
+  return amountMinor>0&&amountMinor<=maximumMinor?amountMinor:null;
 }
 
 export type ExpenseShare={travelerId:string;amountMinor:number};

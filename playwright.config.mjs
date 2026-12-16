@@ -8,8 +8,8 @@ export default defineConfig({
   retries: 0,
   forbidOnly: !!process.env.CI,
   timeout: 60_000,
-  // Bound the serial suite separately from individual journey timeouts.
-  globalTimeout: 240_000,
+  // Bound the full serial suite while allowing for slower CI runners.
+  globalTimeout: 300_000,
   expect: {timeout: 10_000},
   reporter: 'list',
   use: {

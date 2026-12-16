@@ -46,7 +46,7 @@
 <dialog id="travelers-dialog" aria-labelledby="travelers-title"><div class="dialog-heading"><h2 id="travelers-title">Trip travelers</h2><button type="button" class="close" data-close="travelers-dialog" aria-label="Close travelers">×</button></div><p class="field-hint">Travelers help organize the itinerary. Signed-in members can see active travelers and assignments. To give someone access, use Share trip.</p><form id="traveler-form"><label>Traveler name<input id="traveler-name" required maxlength="60" autocomplete="off" placeholder="e.g. Alex (London)"></label><button id="save-traveler" type="submit">Add traveler</button> <button id="cancel-traveler-rename" class="subtle" type="button" hidden>Cancel rename</button></form><p id="traveler-error" class="form-error" role="alert"></p><p id="travelers-empty" class="muted">Add the people whose plans you want to track.</p><ul id="traveler-list"></ul><p class="field-hint">Archiving keeps existing assignments and hides the name from other trip members.</p></dialog><dialog id="expenses-dialog" aria-labelledby="expenses-title">
   <div class="dialog-heading"><h2 id="expenses-title">Trip expenses</h2><button id="expenses-close" type="button" class="close" aria-label="Close expenses">×</button></div>
   <p class="field-hint">Signed-in trip members can see the shared expenses and balances. Record what someone already paid.</p>
-  <div class="expense-actions"><button id="expense-add" type="button" hidden>Add expense</button><button id="expenses-refresh" class="subtle" type="button">Refresh expenses</button></div>
+  <div class="expense-actions"><button id="expense-add" type="button" hidden>Add expense</button><button id="repayment-add" class="subtle" type="button" hidden>Record repayment</button><button id="expenses-refresh" class="subtle" type="button">Refresh expenses</button></div>
   <p id="expense-roster-hint" class="field-hint" hidden>Add travelers under Manage travelers to start splitting expenses.</p>
   <p id="expenses-status" class="muted" role="status"></p>
   <p id="expenses-error" class="form-error" role="alert"></p>
@@ -61,24 +61,31 @@
     <h3 id="expense-editor-title">Add expense</h3>
     <div id="expense-review" aria-live="polite"></div>
     <label>Description<input id="expense-title" required maxlength="120" placeholder="e.g. Weekend lodge"></label>
+    <div id="repayment-people" class="form-grid" hidden>
+      <label>Sent by<select id="repayment-from" required disabled></select></label>
+      <label>Received by<select id="repayment-to" required disabled></select></label>
+    </div>
     <label>Date paid<input id="expense-date" type="date" required></label>
     <div class="form-grid"><label>Currency<select id="expense-currency" required></select></label><label>Amount<input id="expense-amount" type="text" inputmode="decimal" maxlength="13" aria-describedby="expense-amount-format" required></label></div>
     <p id="expense-amount-format" class="field-hint">Use a dot or comma for decimals. Omit thousands separators.</p>
     <label>Paid by<select id="expense-payer" required></select></label>
     <fieldset class="expense-split"><legend>Split equally between</legend><div id="expense-travelers"></div></fieldset>
+    <label id="repayment-note-field" hidden>Note (optional)<textarea id="repayment-note" rows="2" maxlength="500" disabled></textarea><small class="field-hint">Visible to signed-in trip members.</small></label>
     <div id="expense-preview" aria-live="polite"></div>
     <div class="expense-actions"><button id="expense-save" type="submit">Save expense</button><button id="expense-cancel" class="subtle" type="button">Cancel</button></div>
   </form>
   <div id="expense-summaries" hidden>
     <section class="expense-section" aria-labelledby="expense-suggestions-title">
       <h3 id="expense-suggestions-title">Suggested repayments</h3>
-      <p class="field-hint">Based on recorded expenses. Make and track any repayments outside Trip Planner.</p>
+      <p class="field-hint">Based on outstanding balances. Record a repayment here once it has happened outside the app.</p>
       <div id="expense-suggestions"></div>
     </section>
-    <section class="expense-section" aria-labelledby="expense-balances-title"><h3 id="expense-balances-title">Balances</h3><div id="expense-balances"></div></section>
+    <section class="expense-section" aria-labelledby="expense-balances-title"><h3 id="expense-balances-title">Outstanding balances</h3><div id="expense-balances"></div></section>
   </div>
+  <section class="expense-section" aria-labelledby="repayment-list-title"><h3 id="repayment-list-title">Recorded repayments</h3><div id="repayment-list"></div></section>
   <section class="expense-section" aria-labelledby="expense-list-title"><h3 id="expense-list-title">Recorded expenses</h3><div id="expense-list"></div></section>
   <details id="expense-history" class="expense-section" hidden><summary>Recent expense history</summary><div id="expense-history-list"></div></details>
+  <details id="repayment-history" class="expense-section" hidden><summary>Recent repayment history</summary><div id="repayment-history-list"></div></details>
 </dialog>
 <dialog id="trip-dialog"><form id="trip-form"><div class="dialog-heading"><h2>Where to next?</h2><button type="button" class="close" data-close="trip-dialog" aria-label="Close trip editor">×</button></div><label>Trip name<input name="name" required maxlength="120"></label><label>Destination<input name="destination" required maxlength="120"></label><div class="form-grid"><label>Start date<input name="startDate" type="date" required></label><label>End date<input name="endDate" type="date" required></label></div><label>Adults<input name="adults" type="number" min="1" max="10" value="1" required></label><p class="field-hint">This first version supports adult parties. Ages and other trip assumptions stay in your notes.</p><p id="trip-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="subtle" data-close="trip-dialog">Cancel</button><button type="submit">Create trip</button></div></form></dialog>
 <dialog id="trip-details-dialog" aria-labelledby="trip-details-title">
