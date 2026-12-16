@@ -167,7 +167,7 @@ export class Core {
       if(checkGrant){
         const permissions:Permission[]=[isRead(name)?'read':'write'];
         if(name==='start_search')permissions.push('search');
-        if(Object.hasOwn(expenseSchemas,name))permissions.push('expenses');
+        if(name==='manage_trip_traveler'||Object.hasOwn(expenseSchemas,name))permissions.push('expenses');
         await grant(tx,actor,permissions);
       }
       const work = () => this.dispatch(tx, name, args, actor,!checkGrant);

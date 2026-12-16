@@ -134,6 +134,15 @@ test('authenticated MCP discovers and manages the shared expense ledger with ver
     const {client:nonmember}=await connect(full,['read','write','expenses']);
     await reject(legacy,'get_trip_expenses',{tripId},'EXPENSE_ACCESS_REQUIRED');
     await reject(legacy,'save_trip_repayment',partialArgs,'EXPENSE_ACCESS_REQUIRED');
+    const rosterBefore=await core.callFromWeb('get_itinerary',{tripId},owner);
+    for(const change of [{action:'add',name:'Unauthorized traveler'},{action:'rename',id:partial,name:'Unauthorized rename'},
+      {action:'archive',id:partial},{action:'restore',id:partial}]){
+      await reject(legacy,'manage_trip_traveler',{tripId,expectedRevision:itineraryRevision,change,idempotencyKey:randomUUID()},'EXPENSE_ACCESS_REQUIRED');
+    }
+    const rosterAfter=await core.callFromWeb('get_itinerary',{tripId},owner);
+    assert.equal(rosterAfter.revision,rosterBefore.revision);
+    assert.deepEqual(rosterAfter.travelers,rosterBefore.travelers);
+    assert.deepEqual(rosterAfter.history,rosterBefore.history);
     await reject(nonmember,'get_trip_expenses',{tripId},'FORBIDDEN_OR_NOT_FOUND');
     assert.equal((await read(readOnly)).owner,true);
     const invite=await web('create_itinerary_invite',{tripId,label:'Fictional editor',role:'editor'});

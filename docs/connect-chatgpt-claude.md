@@ -54,7 +54,7 @@ For trip expenses, reconnect and explicitly approve **trip expense access** if t
 
 - **Read:** The current consent grants account-wide access to current and future trips/research you can access until revoked; it cannot restrict the connection to one test trip. Limit intended reads explicitly and review that scope before approving.
 - **Write:** May let the assistant change data **where your account is permitted**. Review proposed edits before confirming. **Shared editor mutations currently work via the website; collaborator MCP write parity is not yet complete.**
-- **Trip expenses:** Optionally lets the assistant read expenses, repayments and their notes, and balances for trips your account can access. With write access, your assistant can also manage expense ledgers for trips you organize. Existing connections keep the permissions you previously approved.
+- **Trip expenses:** Optionally lets the assistant read expenses, repayments and their notes, and balances for trips your account can access. With write access, your assistant can also manage traveler rosters and expense ledgers for trips you organize. Existing connections keep the permissions you previously approved.
 - **Search:** Separately permits metered external flight searches (and requires write consent). Leave it **off** unless you explicitly need live flight research.
 - **No booking or payments:** Trip Planner does not buy tickets, make reservations or transfer money.
 
