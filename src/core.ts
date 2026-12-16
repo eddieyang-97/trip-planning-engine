@@ -14,6 +14,7 @@ import {dispatchLifecycle,lifecycleSchemas,lockDecisionTrip} from './trip-lifecy
 import {activeMember} from './itinerary-sharing.js';
 import {listTrips,moveTrip,tripListSchemas} from './trip-list.js';
 import {dispatchExpense,expenseSchemas,mcpExpenseSchemas} from './trip-expenses.js';
+import {expenseCurrencies} from './expense-split.js';
 
 import {decisionLifecycleSchemas,changeDecisionArchive,decisionPartySize} from './decision-lifecycle.js';
 import {diningSchemas,diningReads} from './dining-domain.js';
@@ -145,7 +146,8 @@ export class Core {
     if(Object.hasOwn(sharingSchemas,name)||Object.hasOwn(webItinerarySchemas,name))fail('FORBIDDEN_OR_NOT_FOUND','Manage shared itineraries in the web app with your travel account.');
     if(name==='get_trip_expenses'){
       const args=mcpExpenseSchemas.get_trip_expenses.parse(input);
-      return this.execute(name,{...args,repaymentAware:true},actor,true);
+      const ledger=await this.execute(name,{...args,repaymentAware:true},actor,true);
+      return {...ledger,currencyMinorUnits:expenseCurrencies};
     }
     if(name==='void_trip_expense'||name==='void_trip_repayment'){
       // Confirmation is checked at the MCP boundary. Keep the mutation fingerprint shared with the web.

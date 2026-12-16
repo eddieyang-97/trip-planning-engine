@@ -77,7 +77,7 @@ test('authenticated MCP discovers and manages the shared expense ledger with ver
     assert.deepEqual(Object.keys(tools.find(tool=>tool.name==='get_trip_expenses')!.inputSchema.properties!),['tripId']);
     assert.ok(tools.find(tool=>tool.name==='void_trip_repayment')!.inputSchema.required?.includes('confirmed'));
     const {tripId}=await call(organizer,'create_trip',{...trip,idempotencyKey:randomUUID()});
-    const read=(client=organizer)=>call(client,'get_trip_expenses',{tripId}) as Promise<RepaymentLedger>;
+    const read=(client=organizer)=>call(client,'get_trip_expenses',{tripId}) as Promise<RepaymentLedger&{currencyMinorUnits:Record<string,number>}>;
     const write=(name:string,expectedRevision:number,data:Record<string,unknown>)=>
       call(organizer,name,{tripId,expectedRevision,idempotencyKey:randomUUID(),...data});
     const travelerIds:string[]=[];
@@ -123,7 +123,9 @@ test('authenticated MCP discovers and manages the shared expense ledger with ver
     assert.deepEqual(gbp.balances.map(({paidMinor,shareMinor})=>({paidMinor,shareMinor})),
       initialGBP.balances.map(({paidMinor,shareMinor})=>({paidMinor,shareMinor})));
     assert.deepEqual([balance(gbp,full),balance(gbp,partial),balance(gbp,payer)],[0,-30000,330000]);
-    assert.deepEqual(await core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},owner),settled);
+    const {currencyMinorUnits,...ledger}=settled;
+    assert.deepEqual([currencyMinorUnits.GBP,currencyMinorUnits.JPY,currencyMinorUnits.KWD],[2,0,3]);
+    assert.deepEqual(await core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},owner),ledger);
 
     const {client:legacy}=await connect(owner,['read','write']);
     const {client:readOnly}=await connect(owner,['read','expenses']);
