@@ -45,17 +45,14 @@ export const itinerarySchemas={
   update_itinerary_item:z.strictObject({...edit,itemId:uuid,item:itineraryItemSchema}),
   remove_itinerary_item:z.strictObject({...edit,itemId:uuid}),
   move_itinerary_item:z.strictObject({...edit,itemId:uuid,direction:z.enum(['up','down'])}),
+  manage_trip_traveler:z.strictObject({...edit,change:travelerChange}),
 };
 const {status:_status,bookingNote:_bookingNote,...sharedFields}=itemFields;
 export const sharedItineraryItemSchema=z.strictObject(sharedFields).superRefine(validateSchedule);
 // These narrower writes are web-only. They cannot submit booking status or private notes.
-const editorItinerarySchemas={
+export const webItinerarySchemas={
   add_shared_itinerary_item:z.strictObject({...edit,item:sharedItineraryItemSchema}),
   update_shared_itinerary_item:z.strictObject({...edit,itemId:uuid,item:sharedItineraryItemSchema}),
-};
-export const webItinerarySchemas={
-  ...editorItinerarySchemas,
-  manage_trip_traveler:z.strictObject({...edit,change:travelerChange}),
 };
 function fail(code:string,message:string):never{throw new DomainError(code,message);}
 export async function itineraryAccess(tx:Queryable,tripId:string,userId:string,write:boolean,fromWeb:boolean){
@@ -67,7 +64,7 @@ export async function itineraryAccess(tx:Queryable,tripId:string,userId:string,w
   return {trip,role};
 }
 export async function dispatchItinerary(tx:Queryable,name:keyof typeof itinerarySchemas|keyof typeof webItinerarySchemas,a:any,userId:string,fromWeb=false) {
-  const read=name==='get_itinerary',shared=Object.hasOwn(editorItinerarySchemas,name);
+  const read=name==='get_itinerary',shared=Object.hasOwn(webItinerarySchemas,name);
   const {trip,role}=await itineraryAccess(tx,a.tripId,userId,!read,fromWeb),owner=role==='owner';
   if(!read&&!owner&&!shared&&(name==='add_itinerary_item'||name==='update_itinerary_item'))fail('FORBIDDEN_OR_NOT_FOUND','Use the shared itinerary editor. Booking status and private notes belong to the owner.');
   if(name==='manage_trip_traveler'&&!owner)fail('FORBIDDEN_OR_NOT_FOUND','Only the trip owner can manage travelers.');

@@ -281,7 +281,7 @@ test('repayments reconcile a fictional nine-traveler ski trip and preserve expen
     await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:6,repayment},member),denied('FORBIDDEN_OR_NOT_FOUND'));
     await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:6,repayment,repaymentId:saved.repaymentId},member),denied('FORBIDDEN_OR_NOT_FOUND'));
     await assert.rejects(write('void_trip_repayment',{tripId,expectedRevision:6,repaymentId:saved.repaymentId},member),denied('FORBIDDEN_OR_NOT_FOUND'));
-    await assert.rejects(core.call('get_trip_expenses',{tripId,repaymentAware:true},{userId:owner,clientId:'fixture'}),denied('FORBIDDEN_OR_NOT_FOUND'));
+    await assert.rejects(core.call('get_trip_expenses',{tripId},{userId:owner,clientId:'fixture'}),denied('FORBIDDEN_OR_NOT_FOUND'));
     await assert.rejects(core.call('save_trip_repayment',partialArgs,{userId:owner,clientId:'fixture'}),denied('FORBIDDEN_OR_NOT_FOUND'));
     const link=await write('create_itinerary_view_link',{tripId,label:'Fictional public view'});
     const shared=await readItineraryViewLink(db,{token:link.token});

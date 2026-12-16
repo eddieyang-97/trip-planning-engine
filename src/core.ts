@@ -13,7 +13,7 @@ import {dispatchComments,commentSchemas} from './itinerary-comments.js';
 import {dispatchLifecycle,lifecycleSchemas,lockDecisionTrip} from './trip-lifecycle.js';
 import {activeMember} from './itinerary-sharing.js';
 import {listTrips,moveTrip,tripListSchemas} from './trip-list.js';
-import {dispatchExpense,expenseSchemas} from './trip-expenses.js';
+import {dispatchExpense,expenseSchemas,mcpExpenseSchemas} from './trip-expenses.js';
 
 import {decisionLifecycleSchemas,changeDecisionArchive,decisionPartySize} from './decision-lifecycle.js';
 import {diningSchemas,diningReads} from './dining-domain.js';
@@ -54,12 +54,17 @@ const reads = new Set<ToolName>(['get_trip_expenses',...diningReads,...stayReads
 export const isRead = (name: ToolName) => reads.has(name);
 function fail(code: string, message: string): never { throw new DomainError(code, message); }
 
-async function grant(tx: Queryable, actor: Actor, permission: Permission) {
+async function grant(tx: Queryable, actor: Actor, permissions: Permission[]) {
   const result = await tx.query('select permissions from client_grants where owner_id=$1 and client_id=$2 and revoked_at is null', [actor.userId, actor.clientId]);
-  if (!result.rows[0]?.permissions.includes(permission)) fail('FORBIDDEN_OR_NOT_FOUND', 'Access denied or resource not found');
+  const allowed:Permission[]=result.rows[0]?.permissions??[];
   if (actor.grantVersion) {
     const version = await tx.query('select grant_version from oauth_connections where owner_id=$1 and client_id=$2', [actor.userId, actor.clientId]);
     if (version.rows[0]?.grant_version !== actor.grantVersion) fail('FORBIDDEN_OR_NOT_FOUND', 'Access denied or resource not found');
+  }
+  for(const permission of permissions){
+    if(allowed.includes(permission))continue;
+    if(permission==='expenses')fail('EXPENSE_ACCESS_REQUIRED','Approve trip expense access when reconnecting your assistant.');
+    fail('FORBIDDEN_OR_NOT_FOUND', 'Access denied or resource not found');
   }
 }
 async function ownedTrip(tx: Queryable, actor: Actor, tripId: string) {
@@ -137,8 +142,16 @@ export class Core {
   async call(name: ToolName, input: unknown, actor: Actor): Promise<Record<string, any>> {
     // Existing assistant write grants do not authorize sharing with other accounts.
     // Invitation management stays on the directly authenticated web surface for this MVP.
-    if(Object.hasOwn(expenseSchemas,name))fail('FORBIDDEN_OR_NOT_FOUND','Open trip expenses in the web app with your travel account.');
     if(Object.hasOwn(sharingSchemas,name)||Object.hasOwn(webItinerarySchemas,name))fail('FORBIDDEN_OR_NOT_FOUND','Manage shared itineraries in the web app with your travel account.');
+    if(name==='get_trip_expenses'){
+      const args=mcpExpenseSchemas.get_trip_expenses.parse(input);
+      return this.execute(name,{...args,repaymentAware:true},actor,true);
+    }
+    if(name==='void_trip_expense'||name==='void_trip_repayment'){
+      // Confirmation is checked at the MCP boundary. Keep the mutation fingerprint shared with the web.
+      const {confirmed,...args}=mcpExpenseSchemas[name].parse(input);
+      return this.execute(name,args,actor,true);
+    }
     return this.execute(name,input,actor,true);
   }
   // Server-only entry point after direct-session authentication. Never exposed as an MCP argument.
@@ -149,8 +162,12 @@ export class Core {
   private async execute(name:ToolName,input:unknown,actor:Actor,checkGrant:boolean):Promise<Record<string,any>> {
     const args = schemas[name].parse(input) as any;
     return this.db.transaction(async tx => {
-      if(checkGrant)await grant(tx, actor, isRead(name) ? 'read' : 'write');
-      if (name === 'start_search') await grant(tx, actor, 'search');
+      if(checkGrant){
+        const permissions:Permission[]=[isRead(name)?'read':'write'];
+        if(name==='start_search')permissions.push('search');
+        if(Object.hasOwn(expenseSchemas,name))permissions.push('expenses');
+        await grant(tx,actor,permissions);
+      }
       const work = () => this.dispatch(tx, name, args, actor,!checkGrant);
       if (isRead(name)) return work();
       // Live admission and worker claim use this order: admission lock, trip, child.

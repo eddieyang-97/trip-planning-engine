@@ -39,7 +39,7 @@ export function supabaseAccounts(issuer: string, publishableKey: string, keys?: 
 
 const authorizationId = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);
 const consentInput = z.strictObject({ requestId: uuid, action: z.enum(['approve', 'deny']),
-  permissions: z.array(z.enum(['read', 'write', 'search'])).max(3).default([]) });
+  permissions: z.array(z.enum(['read', 'write', 'search', 'expenses'])).max(4).default([]) });
 function redirectURL(value: unknown, expected?: string): string {
   const url = new URL(z.string().max(4096).parse(value));
   if (url.username || url.password || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) throw new Error('Invalid client redirect');

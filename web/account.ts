@@ -180,7 +180,18 @@ el<HTMLButtonElement>('signout').onclick=()=>busy(el('signout'),async()=>{clearP
 for(const action of ['approve','deny'] as const)el<HTMLButtonElement>(action).onclick=()=>busy(el(action),async()=>{
   if(!requestId)throw new Error('Restart the connection from your assistant.');
   el<HTMLButtonElement>(action==='approve'?'deny':'approve').disabled=true;
-  try{const permissions=action==='deny'?[]:['read'];if(action==='approve'&&el<HTMLInputElement>('allow-write').checked){permissions.push('write');if(liveSearch&&el<HTMLInputElement>('allow-search').checked)permissions.push('search');}const result=await api('consent',{requestId,action,permissions});redirect(result.redirectUrl);}
+  try{
+    const permissions:string[]=[];
+    if(action==='approve'){
+      permissions.push('read');
+      if(el<HTMLInputElement>('allow-write').checked){
+        permissions.push('write');
+        if(liveSearch&&el<HTMLInputElement>('allow-search').checked)permissions.push('search');
+      }
+      if(el<HTMLInputElement>('allow-expenses').checked)permissions.push('expenses');
+    }
+    const result=await api('consent',{requestId,action,permissions});redirect(result.redirectUrl);
+  }
   finally{el<HTMLButtonElement>(action==='approve'?'deny':'approve').disabled=false;}
 });
 try{const {error}=await supabase.auth.initialize();if(error)throw new Error(accountAuthError(error,'signin'));

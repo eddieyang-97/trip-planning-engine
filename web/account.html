@@ -36,7 +36,8 @@
 <section id="consent" hidden><p class="eyebrow">CONNECTION REQUEST</p><h2 id="client-name"></h2><p>Client names are supplied by the requesting application. Check its client ID and destination before approving.</p>
 <dl><dt>Client ID</dt><dd id="client-id"></dd><dt>Return destination</dt><dd id="client-redirect"></dd><dt>Requested identity scopes</dt><dd id="client-scopes"></dd></dl>
 <fieldset><legend>Allow this assistant to</legend><label class="check"><input type="checkbox" checked disabled>Read all trips and saved research in this account</label>
-<label class="check"><input id="allow-write" type="checkbox">Create and update trips, decisions, manual evidence and private policy notes</label>
+<label class="check"><input id="allow-write" type="checkbox">Create and update trips, traveler rosters, decisions, manual evidence and private policy notes</label>
+<label class="check"><input id="allow-expenses" type="checkbox">Read trip expenses, repayment notes, and balances. With write access, also manage ledgers for trips you own.</label>
 <label id="search-option" class="check" hidden><input id="allow-search" type="checkbox" disabled>Run live flight research within bounded request limits (requires write access)</label>
 <p id="search-scope" class="small">Live search is unavailable.</p>
 <p class="small">This applies to all your current and future private trips. No permission here authorizes purchases. Existing connections keep their approved permissions; revoke and reconnect to change them.</p></fieldset>

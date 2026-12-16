@@ -34,7 +34,9 @@ const db = local ? await embedded(dataPath) : await postgres(config.databaseUrl!
 if (local || config.migrateOnStart) await migrate(db);
 if (local) {
   await db.query(`insert into client_grants(owner_id,client_id,permissions) values($1,$2,$3)
-    on conflict do nothing`, [localActor.userId, localActor.clientId, ['read', 'write', 'search']]);
+    on conflict(owner_id,client_id) do update set permissions=excluded.permissions
+      where client_grants.revoked_at is null and client_grants.permissions=array['read','write','search']`,
+  [localActor.userId, localActor.clientId, ['read', 'write', 'search', 'expenses']]);
 } else {
   const migration = await db.query('select version from app_schema_migrations where version=$1',[schemaVersion]);
   if (!migration.rows.length) throw new Error('Run migrations before starting hosted mode');

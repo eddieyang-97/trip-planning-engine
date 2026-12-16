@@ -150,7 +150,7 @@ function utcInstant(value:string):string {
   return fraction?`${seconds}.${fraction}Z`:`${seconds}Z`;
 }
 export type Provenance = 'synthetic' | 'user_reported' | 'provider_reported' | 'assistant_sourced_unverified';
-export type Permission = 'read' | 'write' | 'search';
+export type Permission = 'read' | 'write' | 'search' | 'expenses';
 export interface Actor { userId: string; clientId: string; grantVersion?: string }
 export class DomainError extends Error {
   constructor(public code: string, message: string) { super(message); }
