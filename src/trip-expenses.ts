@@ -4,26 +4,26 @@ import {DomainError,mutation,uuid} from './domain.js';
 import type {Queryable} from './database.js';
 import {itineraryAccess} from './itinerary.js';
 import {readTravelers,travelerIds,type Traveler} from './itinerary-travelers.js';
-import {defaultExpenseCurrency,equalShares,expenseCurrencies,maxExpenseMinor,suggestSettlements,
+import {defaultExpenseCurrency,equalShares,expenseCurrencies,maxActiveLedgerEntries,maxExpenseMinor,maxRepaymentMinor,suggestSettlements,
   type Balance,type ExpenseCurrency,type ExpenseShare,type Settlement} from './expense-split.js';
 
 const id=uuid.transform(value=>value.toLowerCase());
-const currencyAmount={
-  currency:z.enum(Object.keys(expenseCurrencies) as ExpenseCurrency[]),
-  amountMinor:z.number().int().min(1).max(maxExpenseMinor),
-};
+const currency=z.enum(Object.keys(expenseCurrencies) as ExpenseCurrency[]);
+const positiveMinor=z.number().int().min(1);
 const expense=z.strictObject({
   title:z.string().trim().min(1).max(120),
   paidOn:z.iso.date(),
   payerId:id,
-  ...currencyAmount,
+  currency,
+  amountMinor:positiveMinor.max(maxExpenseMinor),
   travelerIds:travelerIds.refine(ids=>ids.length>0,'Choose at least one traveler for the split.'),
 });
 const repayment=z.strictObject({
   fromTravelerId:id,
   toTravelerId:id,
   paidOn:z.iso.date(),
-  ...currencyAmount,
+  currency,
+  amountMinor:positiveMinor.max(maxRepaymentMinor),
   note:z.string().trim().min(1).max(500).optional(),
 }).refine(transfer=>transfer.fromTravelerId!==transfer.toTravelerId,{
   path:['toTravelerId'],message:'Choose different travelers for the sender and recipient.',
@@ -49,7 +49,9 @@ export type ExpenseLedger={revision:number;owner:boolean;travelers:Traveler[];ex
 export type RepaymentLedger=ExpenseLedger&{repayments:Repayment[];repaymentHistory:History<Repayment>[]};
 
 function fail(code:string,message:string):never{throw new DomainError(code,message);}
-const projection='expense_id,revision,action,currency,amount_minor,detail,created_at';
+// Both stored amounts fit exactly in a JavaScript number. Decode the bigint as a number in both database adapters.
+const projection=`expense_id,revision,action,currency,
+  coalesce(repayment_amount_minor,amount_minor)::double precision as amount_minor,detail,created_at`;
 const currentEntries=`select distinct on (expense_id) ${projection} from trip_expense_events
   where trip_id=$1 and entry_type=$2 order by expense_id,revision desc`;
 
@@ -159,13 +161,14 @@ async function readEntry<D>(tx:Queryable,tripId:string,type:EntryType,entryId?:s
 async function checkEntryLimit(tx:Queryable,tripId:string,type:EntryType){
   const count=(await tx.query<{n:number}>(`select count(*)::int as n from (${currentEntries}) current
     where action<>'voided'`,[tripId,type])).rows[0]!.n;
-  if(count>=500)fail('BUDGET_EXCEEDED',`This trip supports up to 500 active ${type}s.`);
+  if(count>=maxActiveLedgerEntries)fail('BUDGET_EXCEEDED',`This trip supports up to ${maxActiveLedgerEntries} active ${type}s.`);
 }
 
 async function appendEntry<D>(tx:Queryable,tripId:string,type:EntryType,entryId:string,userId:string,revision:number,next:EntryChange<D>){
-  await tx.query(`insert into trip_expense_events(trip_id,revision,entry_type,expense_id,actor_id,action,currency,amount_minor,detail)
-    values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [tripId,revision,type,entryId,userId,next.action,next.currency,next.amountMinor,JSON.stringify(next.detail)]);
+  await tx.query(`insert into trip_expense_events(trip_id,revision,entry_type,expense_id,actor_id,action,currency,amount_minor,repayment_amount_minor,detail)
+    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [tripId,revision,type,entryId,userId,next.action,next.currency,type==='expense'?next.amountMinor:null,
+      type==='repayment'?next.amountMinor:null,JSON.stringify(next.detail)]);
 }
 
 async function writeRepayment(tx:Queryable,args:z.infer<typeof expenseSchemas.save_trip_repayment|typeof expenseSchemas.void_trip_repayment>,

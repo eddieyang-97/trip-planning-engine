@@ -1,6 +1,51 @@
 import {test,expect} from './fixture.mjs';
 import {openDisclosure} from './navigation.mjs';
 
+test('a completed repayment can exceed one expense and keeps the full suggested amount',async({page,context,app})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort('blockedbyclient'));
+  const {tripId}=app;
+  const {travelerId:alex}=await app.call('manage_trip_traveler',{tripId,expectedRevision:2,change:{action:'add',name:'Alex'}});
+  const {travelerId:casey}=await app.call('manage_trip_traveler',{tripId,expectedRevision:3,change:{action:'add',name:'Casey'}});
+  const paidOn='2027-01-01';
+  for(const [index,title] of ['Fictional tickets','Fictional lodging'].entries()){
+    await app.call('save_trip_expense',{tripId,expectedRevision:index,expense:{
+      title,paidOn,payerId:alex,currency:'IDR',amountMinor:75_000_000,travelerIds:[casey],
+    }});
+  }
+  const read=()=>app.core.callFromWeb('get_trip_expenses',{tripId,repaymentAware:true},app.owner);
+  await page.goto(`${app.origin}/itinerary?trip=${tripId}`);
+  await page.getByLabel('Local development token').fill(app.ownerToken);
+  await page.getByRole('button',{name:'Open local trips',exact:true}).click();
+  await expect(page.locator('#trip-title')).toBeVisible();
+  await openDisclosure(page,'plan-more');
+  await page.getByRole('button',{name:'Expenses',exact:true}).click();
+  await page.getByRole('button',{name:/^Record repayment: Casey pays Alex/}).click();
+  const amount=page.getByLabel('Amount',{exact:true}),save=page.getByRole('button',{name:'Save repayment',exact:true});
+  await expect(amount).toHaveValue('1500000.00');
+  await page.getByLabel('Date paid').fill(paidOn);
+  await save.click();
+  await expect(page.locator('#expense-suggestions')).toContainText('No repayment suggested.');
+  let ledger=await read();
+  expect(ledger.repayments).toEqual([expect.objectContaining({fromTravelerId:casey,toTravelerId:alex,amountMinor:150_000_000})]);
+  expect(ledger.currencySummaries[0].balances.map(row=>row.balanceMinor)).toEqual([0,0]);
+
+  // Two valid large transfers can produce a suggestion above the per-record limit.
+  for(const expectedRevision of [3,4]){
+    await app.call('save_trip_repayment',{tripId,expectedRevision,repayment:{
+      fromTravelerId:casey,toTravelerId:alex,paidOn,currency:'IDR',amountMinor:50_000_000_000,
+    }});
+  }
+  await page.locator('#expenses-refresh').click();
+  await page.getByRole('button',{name:/^Record repayment: Alex pays Casey/}).click();
+  await expect(amount).toHaveValue('1000000000.00');
+  await page.getByLabel('Date paid').fill(paidOn);
+  await expect(save).toBeDisabled();
+  await expect(page.locator('#expense-preview')).toContainText('IDR 500,000,000.00');
+  ledger=await read();
+  expect(ledger.revision).toBe(5);
+  expect(ledger.repayments).toHaveLength(3);
+});
+
 test('organizer records a partial repayment from a suggestion and members see the outstanding balances',async({page,context,app})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort('blockedbyclient'));
   const {tripId}=app;

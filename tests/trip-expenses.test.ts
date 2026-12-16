@@ -8,7 +8,7 @@ import {calendarFile,type CalendarPlan} from '../src/calendar-export.js';
 import {Core,type ToolName} from '../src/core.js';
 import {embedded,migrate,pooledDatabase,type Database} from '../src/database.js';
 import {DomainError} from '../src/domain.js';
-import {equalShares,parseExpenseAmount,suggestSettlements} from '../src/expense-split.js';
+import {equalShares,maxRepaymentMinor,parseExpenseAmount,suggestSettlements} from '../src/expense-split.js';
 import {readItineraryViewLink} from '../src/itinerary-view-links.js';
 import type {ExpenseLedger,RepaymentLedger} from '../src/trip-expenses.js';
 
@@ -40,6 +40,12 @@ test('expense input and equal shares use exact currency minor units',()=>{
   assert.equal(parseExpenseAmount('10,0','JPY'),null);
   assert.equal(parseExpenseAmount('100000001','JPY'),null);
   assert.equal(parseExpenseAmount('1.2345','KWD'),null);
+  assert.equal(parseExpenseAmount('1500000.00','IDR'),null);
+  assert.equal(parseExpenseAmount('1500000.00','IDR','.',maxRepaymentMinor),150_000_000);
+  assert.equal(parseExpenseAmount('50000000000','JPY','.',maxRepaymentMinor),maxRepaymentMinor);
+  assert.equal(parseExpenseAmount('50000000000.1','JPY','.',maxRepaymentMinor),null);
+  assert.equal(parseExpenseAmount('50000000,000','KWD',',',maxRepaymentMinor),maxRepaymentMinor);
+  assert.equal(parseExpenseAmount('50000000,001','KWD',',',maxRepaymentMinor),null);
   assert.deepEqual(equalShares(100,['c','b','a']),[{travelerId:'a',amountMinor:34},{travelerId:'b',amountMinor:33},{travelerId:'c',amountMinor:33}]);
   assert.deepEqual(equalShares(1,['b','a']).map(share=>share.amountMinor),[1,0]);
 });
@@ -193,7 +199,9 @@ test('migration 020 preserves existing expense rows, their balances and the next
   try{
     await migrate(db);
     const {core,tripId,travelers,owner,write,read}=await setup(db,2);
-    await db.execute('alter table trip_expense_events drop column entry_type; delete from app_schema_migrations where version=20');
+    await db.execute(`alter table trip_expense_events drop column entry_type,drop column repayment_amount_minor,
+      alter column amount_minor set not null;
+      delete from app_schema_migrations where version=20`);
     const [payer,debtor]=travelers;
     const detail={title:'Fictional tickets',paidOn:'2027-01-08',payerId:payer,shares:equalShares(2000,travelers)};
     const expenseId=randomUUID();
@@ -201,7 +209,7 @@ test('migration 020 preserves existing expense rows, their balances and the next
       values($1,1,$2,$3,'recorded','GBP',2000,$4)`,[tripId,expenseId,owner,JSON.stringify(detail)]);
     const before=(await db.query('select * from trip_expense_events')).rows[0];
     await migrate(db);
-    assert.deepEqual((await db.query('select * from trip_expense_events')).rows,[{...before,entry_type:'expense'}]);
+    assert.deepEqual((await db.query('select * from trip_expense_events')).rows,[{...before,entry_type:'expense',repayment_amount_minor:null}]);
     const ledger=await read();
     assert.deepEqual(ledger.expenses,[{...detail,id:expenseId,currency:'GBP',amountMinor:2000,revision:1}]);
     assert.deepEqual(ledger.currencySummaries[0]!.suggestions,[{fromTravelerId:debtor,toTravelerId:payer,amountMinor:1000}]);
@@ -240,7 +248,8 @@ test('repayments reconcile a fictional nine-traveler ski trip and preserve expen
     assert.deepEqual(reconciled.currencySummaries[0]!.suggestions.find(row=>row.fromTravelerId===partial),
       {fromTravelerId:partial,toTravelerId:payer,amountMinor:30000});
     await assert.rejects(core.callFromWeb('get_trip_expenses',{tripId,currencyAware:true},owner),denied('VALIDATION_ERROR'));
-    for(const invalid of [{amountMinor:0},{amountMinor:-1},{amountMinor:1.1},{currency:'ZZZ'},{paidOn:'2027-02-30'},{toTravelerId:full.toUpperCase()}]){
+    for(const invalid of [{amountMinor:0},{amountMinor:-1},{amountMinor:1.1},{amountMinor:maxRepaymentMinor+1},
+      {currency:'ZZZ'},{paidOn:'2027-02-30'},{toTravelerId:full.toUpperCase()}]){
       await assert.rejects(write('save_trip_repayment',{tripId,expectedRevision:3,repayment:{...repayment,...invalid}}),z.ZodError);
     }
     const foreign=await setup(db,1);
@@ -352,7 +361,7 @@ test('pooled PostgreSQL serializes competing expense and repayment writes on the
     }
     const {tripId,travelers,write,core,owner}=await setup(db,2);
     const expense={title:'Fictional tickets',paidOn:'2027-01-08',payerId:travelers[0],amountMinor:101,currency:'EUR',travelerIds:travelers};
-    const repayment={paidOn:expense.paidOn,fromTravelerId:travelers[1],toTravelerId:travelers[0],amountMinor:50,currency:'EUR'};
+    const repayment={paidOn:expense.paidOn,fromTravelerId:travelers[1],toTravelerId:travelers[0],amountMinor:maxRepaymentMinor,currency:'EUR'};
     await write('save_trip_expense',{tripId,expectedRevision:0,expense});
     const repaymentArgs={tripId,expectedRevision:1,repayment,idempotencyKey:randomUUID()};
     const results=await Promise.allSettled([
@@ -377,5 +386,7 @@ test('pooled PostgreSQL serializes competing expense and repayment writes on the
     const after=await read();
     assert.equal(after.repayments.length,1);
     assert.equal(after.repaymentHistory.length,1);
+    assert.equal(after.repayments[0]!.amountMinor,maxRepaymentMinor);
+    assert.equal(after.repaymentHistory[0]!.amountMinor,maxRepaymentMinor);
   }finally{await db?.close();await admin.query(`drop schema if exists ${schema} cascade`);await admin.end();}
 });

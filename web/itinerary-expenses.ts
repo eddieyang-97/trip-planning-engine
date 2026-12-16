@@ -1,4 +1,4 @@
-import {defaultExpenseCurrency,equalShares,expenseCurrencies,maxExpenseMinor,parseExpenseAmount,
+import {defaultExpenseCurrency,equalShares,expenseCurrencies,maxExpenseMinor,maxRepaymentMinor,parseExpenseAmount,
   type ExpenseCurrency,type ExpenseShare,type Settlement} from '../src/expense-split.js';
 import type {Expense,Repayment,RepaymentLedger} from '../src/trip-expenses.js';
 import type {Traveler} from '../src/itinerary-travelers.js';
@@ -83,12 +83,19 @@ export function configureExpenses(transport:{
   const decimalSeparator=localeDecimal===','?',':'.';
   const formatAmountInput=(amountMinor:number,currency:ExpenseCurrency)=>
     majorAmount(amountMinor,currency).toFixed(expenseCurrencies[currency]).replace('.',decimalSeparator);
+  const maximumAmount=()=>recordingRepayment?maxRepaymentMinor:maxExpenseMinor;
+  const parseAmount=(currency:ExpenseCurrency)=>parseExpenseAmount(amount.value,currency,decimalSeparator,maximumAmount());
+  const invalidRepaymentAmount=(amountMinor:number|null)=>recordingRepayment&&amount.value.trim()!==''&&amountMinor===null;
+
+  function updateSubmit(amountMinor=parseAmount(selectedCurrency())){
+    submit.disabled=saving||uncertainMutation!==null||!ledger||needsRefresh||needsReview||invalidRepaymentAmount(amountMinor);
+  }
 
   function updateControls(){
     close.disabled=saving;
     refresh.disabled=saving;
     const blocked=saving||uncertainMutation!==null;
-    submit.disabled=blocked||!ledger||needsRefresh||needsReview;
+    updateSubmit();
     cancel.disabled=blocked;
     add.disabled=blocked;
     addRepayment.disabled=blocked;
@@ -313,10 +320,22 @@ export function configureExpenses(transport:{
       digits?'Use a dot or comma for decimals. ':'';
     amountFormat.textContent=`${decimals}Omit thousands separators.`;
   }
+  function amountError(currency:ExpenseCurrency){
+    const digits=expenseCurrencies[currency];
+    const precision=digits?` with up to ${digits} decimal places`:' as a whole number';
+    const formatHelp=digits===3?` ${amountFormat.textContent}`:'';
+    return `Enter a positive ${currency} amount${precision}, up to ${money(maximumAmount(),currency)}.${formatHelp}`;
+  }
   function updatePreview(){
     const currency=selectedCurrency();
-    const amountMinor=parseExpenseAmount(amount.value,currency,decimalSeparator),ids=included();
+    const amountMinor=parseAmount(currency),ids=included();
+    updateSubmit(amountMinor);
     preview.replaceChildren();
+    if(invalidRepaymentAmount(amountMinor)){
+      const warning=element('p',amountError(currency));
+      warning.className='form-error';
+      preview.append(warning);
+    }
     if(amountMinor===null)return;
     if(recordingRepayment){
       if(sender.value&&recipient.value&&sender.value!==recipient.value){
@@ -412,7 +431,7 @@ export function configureExpenses(transport:{
     renderRepaymentPeople(transfer?.fromTravelerId??'',transfer?.toTravelerId??'');
     if(transfer){
       currencyField.value=transfer.currency;
-      amount.value=formatAmountInput(Math.min(transfer.amountMinor,maxExpenseMinor),transfer.currency);
+      amount.value=formatAmountInput(transfer.amountMinor,transfer.currency);
       if('id' in transfer){
         editing=transfer;
         date.value=transfer.paidOn;
@@ -420,9 +439,6 @@ export function configureExpenses(transport:{
       }
     }
     showForm(editing?'Correct repayment':'Record repayment');
-    if(transfer&&transfer.amountMinor>maxExpenseMinor){
-      preview.append(element('p',`This entry is capped at ${money(maxExpenseMinor,transfer.currency)}. Record any further transfers separately as they happen.`));
-    }
     (transfer?date:sender).focus();
   }
   function startMutation(name:ExpenseMutation['name'],payload:Record<string,unknown>){
@@ -477,12 +493,9 @@ export function configureExpenses(transport:{
     event.preventDefault();
     if(saving||uncertainMutation)return;
     const currency=selectedCurrency();
-    const amountMinor=parseExpenseAmount(amount.value,currency,decimalSeparator),travelerIds=included();
+    const amountMinor=parseAmount(currency),travelerIds=included();
     if(amountMinor===null){
-      const digits=expenseCurrencies[currency];
-      const precision=digits?` with up to ${digits} decimal places`:' as a whole number';
-      const formatHelp=digits===3?` ${amountFormat.textContent}`:'';
-      reportError(`Enter a positive ${currency} amount${precision}, up to ${money(maxExpenseMinor,currency)}.${formatHelp}`);
+      reportError(amountError(currency));
       return;
     }
     if(recordingRepayment){
