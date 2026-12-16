@@ -36,6 +36,12 @@ export const expenseSchemas={
   save_trip_repayment:z.strictObject({...edit,repaymentId:id.optional(),repayment}),
   void_trip_repayment:z.strictObject({...edit,repaymentId:id}),
 };
+export const mcpExpenseSchemas={
+  ...expenseSchemas,
+  get_trip_expenses:z.strictObject({tripId:uuid}),
+  void_trip_expense:expenseSchemas.void_trip_expense.extend({confirmed:z.literal(true)}),
+  void_trip_repayment:expenseSchemas.void_trip_repayment.extend({confirmed:z.literal(true)}),
+};
 type Detail={title:string;paidOn:string;payerId:string;shares:ExpenseShare[]};
 type RepaymentDetail=Omit<z.infer<typeof repayment>,'currency'|'amountMinor'>;
 type EntryType='expense'|'repayment';

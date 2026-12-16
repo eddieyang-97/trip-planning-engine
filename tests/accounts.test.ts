@@ -85,7 +85,7 @@ test('consent binds account, client and permissions; denial/revocation/reconnect
   }finally{await new Promise<void>(r=>http.close(()=>r()));await db.close();}
 });
 
-test('enabled live search requires separate consent and write access; reconnect rotates the grant',async()=>{
+test('search and expenses require separate consent; reconnect rotates the grant',async()=>{
   const db=await embedded(),http=createServer(),owner=randomUUID(),client=randomUUID();let approvals=0;
   const provider:AccountProvider={authenticate:async()=>({userId:owner,email:'test@example.com',token:'direct'}),request:async(_identity,path)=>{
     if(path.endsWith('/consent')){approvals++;return {redirect_url:'https://client.example/callback?code=test'};}
@@ -100,12 +100,13 @@ test('enabled live search requires separate consent and write access; reconnect 
     assert.equal((await(await fetch(`${origin}/account/config`)).json()).liveSearch,true);
     const pending=await(await post('authorization',{authorization_id:'live-test'})).json();
     assert.equal((await post('consent',{requestId:pending.requestId,action:'approve',permissions:['read','search']})).status,400);assert.equal(approvals,0);
+    assert.equal((await post('consent',{requestId:pending.requestId,action:'approve',permissions:['expenses']})).status,400);assert.equal(approvals,0);
     assert.equal((await post('consent',{requestId:pending.requestId,action:'approve',permissions:['read','write']})).status,200);
     const before=(await db.query('select * from oauth_connections')).rows[0]!;
-    assert.deepEqual((await db.query('select permissions from client_grants')).rows[0]!.permissions,['read','write'],'writes do not imply search');
+    assert.deepEqual((await db.query('select permissions from client_grants')).rows[0]!.permissions,['read','write']);
     const next=await(await post('authorization',{authorization_id:'live-test'})).json();
-    assert.equal((await post('consent',{requestId:next.requestId,action:'approve',permissions:['read','write','search']})).status,200);
-    assert.deepEqual((await db.query('select permissions from client_grants')).rows[0]!.permissions,['read','write','search']);
+    assert.equal((await post('consent',{requestId:next.requestId,action:'approve',permissions:['read','write','search','expenses']})).status,200);
+    assert.deepEqual((await db.query('select permissions from client_grants')).rows[0]!.permissions,['read','write','search','expenses']);
     const after=(await db.query('select * from oauth_connections')).rows[0]!;assert.notEqual(after.grant_version,before.grant_version);
     await assert.rejects(core.call('list_trips',{},{userId:owner,clientId:client,grantVersion:before.grant_version}));
     await core.call('list_trips',{},{userId:owner,clientId:client,grantVersion:after.grant_version});

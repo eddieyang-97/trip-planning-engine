@@ -39,7 +39,6 @@ test('traveler IDs survive rename, archive and older-client edits with role-spec
     assert.deepEqual(owned.items[0].payload.travelerIds,[a.travelerId]);
     assert.deepEqual(owned.history.map((row:{action:string})=>row.action),['edited','traveler_archived','traveler_renamed','added','traveler_added','traveler_added']);
     assert.deepEqual(owned.history[0].before_payload.payload.travelerIds,[a.travelerId]);
-    await assert.rejects(core.call('manage_trip_traveler',{tripId},actor),denied('FORBIDDEN_OR_NOT_FOUND'));
     await assert.rejects(core.callFromWeb('get_itinerary',{tripId},editor),denied('FORBIDDEN_OR_NOT_FOUND'));
     const invite=await write('create_itinerary_invite',{tripId,label:'Editor',role:'editor'});
     await write('accept_itinerary_invite',{token:invite.token,displayName:'Editor'},editor);

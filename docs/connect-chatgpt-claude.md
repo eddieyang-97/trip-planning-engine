@@ -48,10 +48,13 @@ ChatGPT sign-in, saved flight retrieval, comparison and a conditional **test sel
 
 For an existing development-mode custom MCP connection, go to **Settings → Plugins → Trip Planning → Refresh tools**, then start a **new chat**. Older conversations may retain the old required return date or fixed-pilot description. If one-way input is still rejected, report the exposed schema; do not supply a fictitious return date. Published plugins use their own tool-update review flow. [Official refresh guidance](https://developers.openai.com/plugins/deploy/connect-chatgpt#refresh-metadata).
 
+For trip expenses, reconnect and explicitly approve **trip expense access** if the connection predates the expense tools or returns `EXPENSE_ACCESS_REQUIRED`. If `get_trip_expenses` is missing after consent, refresh the ChatGPT tool definitions and open a new chat. In Claude, disconnect and reconnect the custom connector, then enable it in a new chat. [Expense workflow](itinerary-web.md#manage-expenses-and-repayments-through-mcp).
+
 ## Permissions and important limits
 
 - **Read:** The current consent grants account-wide access to current and future trips/research you can access until revoked; it cannot restrict the connection to one test trip. Limit intended reads explicitly and review that scope before approving.
 - **Write:** May let the assistant change data **where your account is permitted**. Review proposed edits before confirming. **Shared editor mutations currently work via the website; collaborator MCP write parity is not yet complete.**
+- **Trip expenses:** Optionally lets the assistant read expenses, repayments and their notes, and balances for trips your account can access. With write access, your assistant can also manage traveler rosters and expense ledgers for trips you organize. Existing connections keep the permissions you previously approved.
 - **Search:** Separately permits metered external flight searches (and requires write consent). Leave it **off** unless you explicitly need live flight research.
 - **No booking or payments:** Trip Planner does not buy tickets, make reservations or transfer money.
 
